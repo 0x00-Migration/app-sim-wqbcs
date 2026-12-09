@@ -1,0 +1,9 @@
+▲ Next.js 16.4.5 (Turbopack)
+- Environments: .env.local
+✓ Running next.config.ts took 3.4s
+- Experiments (use with caution):
+  · optimizePackageImports
+  ⨯ preloadEntriesOnStart
+  ⨯ turbopackFileSystemCacheForBuild
+
+  Creating an optimized production build ...

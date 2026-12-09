@@ -1,0 +1,298 @@
+'use client'
+
+import { useEffect, useRef, useState } from 'react'
+import { createLogger } from '@sim/logger'
+import { normalizeEmail } from '@sim/utils/string'
+import { useSearchParams } from 'next/navigation'
+import { buildTwoFactorPagePath, readTwoFactorChallenge } from '@/components/two-factor'
+import { client, useSession } from '@/lib/auth/client'
+import { SSO_REQUIRED_ERROR_CODE } from '@/lib/auth/constants'
+import { validateCallbackUrl } from '@/lib/core/security/input-validation'
+import { DEFAULT_POST_AUTH_ROUTE, POST_AUTH_REDIRECT_STORAGE_KEY } from '@/app/(auth)/auth-redirect'
+
+const logger = createLogger('useVerification')
+
+/** How long after a code is sent before another may be requested. */
+const RESEND_COOLDOWN_SECONDS = 30
+
+/**
+ * Resolves the post-auth destination at the moment of redirect rather than
+ * caching it in state.
+ *
+ * Both redirect sites run in the same commit as the effect that reads session
+ * storage, so a cached value is still `null` when they fire and the stored
+ * destination is silently replaced by the default entry. Reading here removes that
+ * race. `redirectAfter` wins over the stored URL; anything failing callback
+ * validation is discarded, and an unsafe stored value is evicted.
+ */
+function resolveRedirectUrl(redirectParam: string | null): string | null {
+  let resolved: string | null = null
+
+  const stored = sessionStorage.getItem(POST_AUTH_REDIRECT_STORAGE_KEY)
+  if (stored && validateCallbackUrl(stored)) {
+    resolved = stored
+  } else if (stored) {
+    logger.warn('Ignoring unsafe stored post-auth redirect URL', { url: stored })
+    sessionStorage.removeItem(POST_AUTH_REDIRECT_STORAGE_KEY)
+  }
+
+  if (redirectParam) {
+    if (validateCallbackUrl(redirectParam)) resolved = redirectParam
+    else logger.warn('Ignoring unsafe redirectAfter parameter', { url: redirectParam })
+  }
+
+  return resolved
+}
+
+/**
+ * Mutually-exclusive phases of the email-OTP verification machine.
+ * - `idle`: awaiting input
+ * - `verifying`: a verify request is in flight
+ * - `verified`: code accepted, redirecting
+ * - `error`: last verify attempt failed (paired with `errorMessage`)
+ */
+type VerificationStatus = 'idle' | 'verifying' | 'verified' | 'error'
+
+interface UseVerificationParams {
+  hasEmailService: boolean
+  isProduction: boolean
+  isEmailVerificationEnabled: boolean
+}
+
+interface UseVerificationReturn {
+  otp: string
+  email: string
+  status: VerificationStatus
+  isResending: boolean
+  /** Seconds until another code may be requested; 0 when it may be now. */
+  resendCountdown: number
+  errorMessage: string
+  isOtpComplete: boolean
+  hasEmailService: boolean
+  isProduction: boolean
+  isEmailVerificationEnabled: boolean
+  verifyCode: () => Promise<void>
+  resendCode: () => void
+  handleOtpChange: (value: string) => void
+}
+
+export function useVerification({
+  hasEmailService,
+  isProduction,
+  isEmailVerificationEnabled,
+}: UseVerificationParams): UseVerificationReturn {
+  const searchParams = useSearchParams()
+  const { data: session, refetch: refetchSession } = useSession()
+  const [otp, setOtp] = useState('')
+  const [storedEmail, setStoredEmail] = useState('')
+  const [status, setStatus] = useState<VerificationStatus>('idle')
+  const [isResending, setIsResending] = useState(false)
+  const [resendCountdown, setResendCountdown] = useState(0)
+  const [errorMessage, setErrorMessage] = useState('')
+
+  useEffect(() => {
+    const storedEmail = sessionStorage.getItem('verificationEmail')
+    if (storedEmail) setStoredEmail(storedEmail)
+  }, [])
+
+  const email = session?.user?.email || storedEmail
+  const isOtpComplete = otp.length === 6
+
+  async function verifyCode() {
+    if (!isOtpComplete || !email || status === 'verifying' || isResending) return
+
+    setStatus('verifying')
+    setErrorMessage('')
+
+    try {
+      const normalizedEmail = normalizeEmail(email)
+      const response = await client.emailOtp.verifyEmail({
+        email: normalizedEmail,
+        otp,
+      })
+
+      const twoFactorChallenge = response?.error ? null : readTwoFactorChallenge(response?.data)
+      if (twoFactorChallenge) {
+        const destination =
+          resolveRedirectUrl(searchParams.get('redirectAfter')) ?? DEFAULT_POST_AUTH_ROUTE
+        sessionStorage.removeItem('verificationEmail')
+        sessionStorage.removeItem(POST_AUTH_REDIRECT_STORAGE_KEY)
+        window.location.href = buildTwoFactorPagePath(destination, twoFactorChallenge)
+        return
+      }
+
+      if (response && !response.error) {
+        setStatus('verified')
+
+        try {
+          await refetchSession()
+        } catch (e) {
+          logger.warn('Failed to refetch session after verification', e)
+        }
+
+        const destination =
+          resolveRedirectUrl(searchParams.get('redirectAfter')) ?? DEFAULT_POST_AUTH_ROUTE
+        sessionStorage.removeItem('verificationEmail')
+        sessionStorage.removeItem(POST_AUTH_REDIRECT_STORAGE_KEY)
+
+        setTimeout(() => {
+          window.location.href = destination
+        }, 1000)
+      } else {
+        logger.info('Setting invalid OTP state - API error response')
+        /**
+         * A refusal by policy — an organization requiring single sign-on — is not a bad code, and
+         * telling the person to re-check their code sends them round a loop they cannot exit.
+         */
+        const message =
+          response?.error?.code === SSO_REQUIRED_ERROR_CODE && response.error.message
+            ? response.error.message
+            : 'Invalid verification code. Please check and try again.'
+        setStatus('error')
+        setErrorMessage(message)
+        logger.info('Error state after API error:', { errorMessage: message })
+        setOtp('')
+      }
+    } catch (error: any) {
+      let message = 'Verification failed. Please check your code and try again.'
+
+      if (error.message?.includes('expired')) {
+        message = 'The verification code has expired. Please request a new one.'
+      } else if (error.message?.includes('invalid')) {
+        logger.info('Setting invalid OTP state - caught error')
+        message = 'Invalid verification code. Please check and try again.'
+      } else if (error.message?.includes('attempts')) {
+        message = 'Too many failed attempts. Please request a new code.'
+      }
+
+      setStatus('error')
+      setErrorMessage(message)
+      logger.info('Error state after caught error:', { errorMessage: message })
+
+      setOtp('')
+    }
+  }
+
+  function resendCode() {
+    if (
+      !email ||
+      !hasEmailService ||
+      !isEmailVerificationEnabled ||
+      isResending ||
+      status === 'verifying'
+    )
+      return
+
+    setIsResending(true)
+    setResendCountdown(RESEND_COOLDOWN_SECONDS)
+    setErrorMessage('')
+
+    const normalizedEmail = normalizeEmail(email)
+    client.emailOtp
+      .sendVerificationOtp({
+        email: normalizedEmail,
+        type: 'email-verification',
+      })
+      .then((response) => {
+        if (response.error) {
+          setErrorMessage('Failed to resend verification code. Please try again later.')
+        }
+      })
+      .catch(() => {
+        setErrorMessage('Failed to resend verification code. Please try again later.')
+      })
+      .finally(() => {
+        setIsResending(false)
+      })
+  }
+
+  /**
+   * On a complete (6-char) code, clear any lingering message — including a
+   * resend failure (which sets `errorMessage` while `status` stays `idle`) — and
+   * exit the error state, matching the prior unconditional reset on a full OTP.
+   */
+  function handleOtpChange(value: string) {
+    if (value.length === 6) {
+      if (status === 'error') setStatus('idle')
+      setErrorMessage('')
+    }
+    setOtp(value)
+  }
+
+  useEffect(() => {
+    if (
+      otp.length === 6 &&
+      email &&
+      status !== 'verifying' &&
+      status !== 'verified' &&
+      !isResending
+    ) {
+      const timeoutId = setTimeout(() => {
+        verifyCode()
+      }, 300)
+
+      return () => clearTimeout(timeoutId)
+    }
+  }, [otp, email, status, isResending])
+
+  /**
+   * Signup and sign-in arrive with a code already on its way. A page that sends a signed-in,
+   * unverified person here asks for one with `sendCode`, sent once per visit to the session's
+   * own address: a signup address left in this tab's storage may belong to someone else.
+   */
+  const sendCodeOnOpen = searchParams.get('sendCode') === 'true'
+  const sessionEmail = session?.user?.email
+  const sessionVerified = session?.user?.emailVerified === true
+  const sentCodeOnOpen = useRef(false)
+  useEffect(() => {
+    if (!sendCodeOnOpen || !sessionEmail || sessionVerified || sentCodeOnOpen.current) return
+    sentCodeOnOpen.current = true
+    resendCode()
+  }, [sendCodeOnOpen, sessionEmail, sessionVerified])
+
+  useEffect(() => {
+    if (resendCountdown <= 0) return
+    const timer = setTimeout(() => setResendCountdown((seconds) => seconds - 1), 1000)
+    return () => clearTimeout(timer)
+  }, [resendCountdown])
+
+  useEffect(() => {
+    if (isEmailVerificationEnabled) return
+
+    setStatus('verified')
+
+    const destination = resolveRedirectUrl(searchParams.get('redirectAfter'))
+    // Single-use: consume the stored destination here too, or it survives this
+    // flow and reapplies to a later sign-in in the same tab.
+    sessionStorage.removeItem(POST_AUTH_REDIRECT_STORAGE_KEY)
+
+    const handleRedirect = async () => {
+      try {
+        await refetchSession()
+      } catch (error) {
+        logger.warn('Failed to refetch session during verification skip:', error)
+      }
+
+      /** A document navigation, like signup's, so the workspace shell initializes its own theme store. */
+      window.location.href = destination ?? DEFAULT_POST_AUTH_ROUTE
+    }
+
+    handleRedirect()
+  }, [isEmailVerificationEnabled, searchParams])
+
+  return {
+    otp,
+    email,
+    status,
+    isResending,
+    resendCountdown,
+    errorMessage,
+    isOtpComplete,
+    hasEmailService,
+    isProduction,
+    isEmailVerificationEnabled,
+    verifyCode,
+    resendCode,
+    handleOtpChange,
+  }
+}

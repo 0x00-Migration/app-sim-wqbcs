@@ -1,0 +1,332 @@
+import { resetEnvFlagsMock, setEnvFlags } from '@sim/testing'
+import { resetEnvMock, setEnv } from '@sim/testing/mocks/env.mock'
+import { unstable_doesMiddlewareMatch } from 'next/experimental/testing/server'
+import { NextRequest } from 'next/server'
+import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { config, proxy, resolveApiCorsPolicy } from '@/proxy'
+
+setEnv({
+  NEXT_PUBLIC_APP_URL: 'https://app.sim.test',
+  SIM_MCP_URL: 'https://mcp.sim.test/mcp',
+})
+afterAll(resetEnvMock)
+
+describe('browser extension frame boundary', () => {
+  afterEach(() => setEnv({ BROWSER_EXTENSION_IDS: undefined }))
+
+  it('allows only configured extension ancestors on the dedicated surface', async () => {
+    setEnv({ BROWSER_EXTENSION_IDS: 'abcdefghijklmnopabcdefghijklmnop' })
+    const response = await proxy(new NextRequest('https://app.sim.test/extension/workspace-1'))
+    expect(response.headers.get('Content-Security-Policy')).toContain(
+      'frame-ancestors chrome-extension://abcdefghijklmnopabcdefghijklmnop;'
+    )
+    expect(response.headers.has('X-Frame-Options')).toBe(false)
+    expect(response.headers.get('Cache-Control')).toBe('private, no-store')
+    expect(response.headers.get('Referrer-Policy')).toBe('no-referrer')
+    expect(response.headers.get('X-Robots-Tag')).toBe('noindex, nofollow')
+
+    const ordinary = await proxy(new NextRequest('https://app.sim.test/login'))
+    expect(ordinary.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'self'")
+    expect(ordinary.headers.get('X-Frame-Options')).toBe('SAMEORIGIN')
+  })
+
+  it.each([
+    undefined,
+    '',
+    '*',
+    'abcdefghijklmnopabcdefghijklmnop, https://evil.test',
+    'a'.repeat(2048),
+  ])(
+    'refuses embedding with absent or invalid deployment configuration: %s',
+    async (configured) => {
+      setEnv({ BROWSER_EXTENSION_IDS: configured })
+      const response = await proxy(new NextRequest('https://app.sim.test/extension'))
+      expect(response.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'none'")
+    }
+  )
+})
+
+const EXPOSED_HEADERS =
+  'Retry-After, WWW-Authenticate, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset, X-Request-Id, X-Run-Id'
+
+function makeRequest(pathname: string, origin?: string): NextRequest {
+  return {
+    nextUrl: { pathname },
+    headers: {
+      get: (name: string) => (name.toLowerCase() === 'origin' ? (origin ?? null) : null),
+    },
+  } as unknown as NextRequest
+}
+
+describe('resolveApiCorsPolicy', () => {
+  it('serves OAuth2 routes with wildcard origin and no credentials', () => {
+    expect(resolveApiCorsPolicy(makeRequest('/api/auth/oauth2/token'))).toEqual({
+      origin: '*',
+      credentials: false,
+      methods: 'GET, POST, OPTIONS',
+      headers: 'Content-Type, Authorization, Accept',
+      exposeHeaders: EXPOSED_HEADERS,
+    })
+  })
+
+  it('serves OAuth discovery documents read-only with wildcard origin', () => {
+    expect(
+      resolveApiCorsPolicy(makeRequest('/api/auth/.well-known/oauth-authorization-server'))
+    ).toEqual({
+      origin: '*',
+      credentials: false,
+      methods: 'GET, OPTIONS',
+      headers: 'Content-Type, Accept',
+      exposeHeaders: EXPOSED_HEADERS,
+    })
+  })
+
+  it('reflects origin for chat embeds with credentials enabled', () => {
+    const paths = ['/api/chat/abc', '/api/chat/abc/otp', '/api/chat/abc/sso']
+    for (const path of paths) {
+      const policy = resolveApiCorsPolicy(makeRequest(path, 'https://customer.example'))
+      expect(policy).toEqual({
+        origin: 'https://customer.example',
+        credentials: true,
+        methods: 'GET, POST, PUT, OPTIONS',
+        headers: 'Content-Type, X-Requested-With',
+        exposeHeaders: EXPOSED_HEADERS,
+      })
+    }
+  })
+
+  it('drops credentials on embed policy when Origin header is absent (CORS spec invariant)', () => {
+    const policy = resolveApiCorsPolicy(makeRequest('/api/chat/abc'))
+    expect(policy.origin).toBe('*')
+    expect(policy.credentials).toBe(false)
+  })
+
+  it('serves workflow execute with wildcard origin and execution identity header', () => {
+    const policy = resolveApiCorsPolicy(
+      makeRequest('/api/workflows/workflow-123/execute', 'https://other.example')
+    )
+    expect(policy.origin).toBe('*')
+    expect(policy.credentials).toBe(false)
+    expect(policy.methods).toContain('PUT')
+    expect(policy.headers).toContain('X-Execution-Id')
+    expect(policy.headers).toContain('X-Execution-Timeout-Seconds')
+  })
+
+  it('does not match the v2 execute rule for nested or runs paths', () => {
+    const nested = resolveApiCorsPolicy(
+      makeRequest('/api/v2/workflows/workflow-123/execute/extra', 'https://other.example')
+    )
+    expect(nested.origin).toBe('https://app.sim.test')
+    const runs = resolveApiCorsPolicy(
+      makeRequest('/api/v2/workflows/workflow-123/runs/run-1', 'https://other.example')
+    )
+    expect(runs.origin).toBe('https://app.sim.test')
+  })
+
+  it('returns default policy with APP_URL and credentials for other API routes', () => {
+    const policy = resolveApiCorsPolicy(makeRequest('/api/files/uploads'))
+    expect(policy).toEqual({
+      origin: 'https://app.sim.test',
+      credentials: true,
+      methods: 'GET,HEAD,POST,PUT,PATCH,DELETE,OPTIONS',
+      exposeHeaders: EXPOSED_HEADERS,
+      headers: expect.stringContaining('Authorization'),
+    })
+  })
+
+  it('exposes the response headers on every matched rule, so a new rule cannot drop them', () => {
+    const paths = [
+      '/api/auth/oauth2/token',
+      '/api/mcp/copilot',
+      '/api/chat/abc',
+      '/api/workflows/wf/execute',
+      '/api/v2/workflows/wf/execute',
+      '/api/files/uploads',
+    ]
+    for (const path of paths) {
+      expect(resolveApiCorsPolicy(makeRequest(path)).exposeHeaders).toBe(EXPOSED_HEADERS)
+    }
+  })
+
+  it('never pairs wildcard origin with credentials (CORS spec invariant)', () => {
+    const paths = [
+      '/api/auth/oauth2/token',
+      '/api/mcp/copilot',
+      '/api/chat/abc',
+      '/api/workflows/wf/execute',
+      '/api/v2/workflows/wf/execute',
+      '/api/files/uploads',
+    ]
+    for (const path of paths) {
+      const policy = resolveApiCorsPolicy(makeRequest(path))
+      if (policy.origin === '*') {
+        expect(policy.credentials).toBe(false)
+      }
+    }
+  })
+})
+
+describe('proxy on the dedicated MCP host', () => {
+  function mcpRequest(pathname: string, method = 'POST') {
+    return new NextRequest(`https://mcp.sim.test${pathname}`, {
+      method,
+      headers: { host: 'mcp.sim.test', origin: 'https://app.sim.test' },
+    })
+  }
+
+  it('answers the endpoint preflight with the API CORS policy', () => {
+    const response = proxy(mcpRequest('/mcp', 'OPTIONS'))
+    expect(response.status).toBe(204)
+    expect(response.headers.get('Access-Control-Allow-Origin')).toBe('https://app.sim.test')
+    expect(response.headers.get('Access-Control-Allow-Headers')).toContain('Authorization')
+  })
+
+  it('serves nothing else on the MCP host', () => {
+    expect(proxy(mcpRequest('/login', 'GET')).status).toBe(404)
+  })
+
+  it.each(['', 'python-requests/2.32.3'])(
+    'allows ownership verification with an automated user agent: %s',
+    (userAgent) => {
+      const request = mcpRequest('/.well-known/openai-apps-challenge', 'GET')
+      if (userAgent) request.headers.set('user-agent', userAgent)
+      expect(proxy(request).status).toBe(200)
+      expect(proxy(mcpRequest('/.well-known/openai-apps-challenge/other', 'GET')).status).toBe(404)
+    }
+  )
+})
+
+describe('proxy indexing policy', () => {
+  afterEach(resetEnvFlagsMock)
+
+  const robotsTag = (pathname: string) =>
+    proxy(new NextRequest(`https://self-hosted.example${pathname}`)).headers.get('X-Robots-Tag')
+
+  it.each([
+    '/login',
+    '/signup',
+    '/verify',
+    '/oauth/consent',
+    '/invite/example',
+    '/desktop/auth',
+    '/cli/auth',
+    '/credential-groups/enroll/example',
+    '/f/example',
+    '/chat/example',
+  ])('keeps Auth out of search results on every deployment: %s', (pathname) => {
+    for (const isHosted of [false, true]) {
+      setEnvFlags({ isHosted })
+      expect(robotsTag(pathname)).toBe('noindex, nofollow')
+    }
+  })
+})
+
+describe('proxy matcher', () => {
+  const matches = (path: string) =>
+    unstable_doesMiddlewareMatch({ config, url: `https://sim.test${path}` })
+
+  it('leaves the desktop raw upload routes unbuffered, so a whole file reaches the route', () => {
+    expect(matches('/api/desktop/tool/import')).toBe(false)
+    expect(matches('/api/desktop/tool/file')).toBe(false)
+  })
+
+  it('leaves the document snapshot persists unbuffered, so a whole snapshot reaches the route', () => {
+    expect(matches('/api/internal/file-doc/persist')).toBe(false)
+    expect(matches('/api/internal/project-file-doc/project-1/file-1/persist')).toBe(false)
+  })
+
+  it('leaves a workspace source apply and plan unbuffered, so a body past 10 MB reaches the route', () => {
+    expect(matches('/api/v2/workspaces/ws-1/source')).toBe(false)
+    expect(matches('/api/v2/workspaces/ws-1/source/plan')).toBe(false)
+  })
+
+  it('runs for the enterprise claim pages, so their CSP and indexing policy apply', () => {
+    expect(matches('/enterprise/claim/claim-token')).toBe(true)
+  })
+
+  it('still runs for every other API route', () => {
+    expect(matches('/api/desktop/tool/claim')).toBe(true)
+    expect(matches('/api/desktop/tool/import/other')).toBe(true)
+    expect(matches('/api/workflows/wf-1/execute')).toBe(true)
+    expect(matches('/api/files/upload')).toBe(true)
+    expect(matches('/api/internal/project-file-doc/project-1/file-1/seed')).toBe(true)
+    expect(matches('/api/internal/project-file-doc/project-1/file-1/persist/other')).toBe(true)
+    expect(matches('/api/internal/file-doc/persist/other')).toBe(true)
+    expect(matches('/api/internal/file-doc/seed')).toBe(true)
+    expect(matches('/api/v2/workspaces/ws-1/source/blobs')).toBe(true)
+    expect(matches('/api/v2/workspaces/ws-1/source/blobs/missing')).toBe(true)
+  })
+})
+
+describe('signed-in login with an OAuth authorize callback', () => {
+  function signedInLogin(callbackUrl: string) {
+    const url = new URL('https://app.sim.test/login')
+    url.searchParams.set('callbackUrl', callbackUrl)
+    return new NextRequest(url, {
+      headers: { cookie: 'better-auth.session_token=session-token.signature' },
+    })
+  }
+
+  it('shows the form so an OAuth client can reauthenticate its user', async () => {
+    const response = await proxy(
+      signedInLogin('/api/auth/oauth2/authorize?client_id=sim-cli&response_type=code')
+    )
+    expect(response.headers.get('location')).toBeNull()
+  })
+
+  it('sends a workspace account launch to the app instead of through sign-in', async () => {
+    const response = await proxy(
+      signedInLogin('/api/auth/oauth2/authorize?providerId=google-email&workspaceId=workspace-1')
+    )
+    expect(response.headers.get('location')).toBe('https://app.sim.test/home')
+  })
+})
+
+describe('root path routing', () => {
+  afterEach(resetEnvFlagsMock)
+
+  const SESSION_COOKIE = 'better-auth.session_token=session-token.signature'
+  const root = (search = '', cookie?: string) =>
+    proxy(
+      new NextRequest(`https://app.sim.test/${search}`, {
+        headers: cookie ? { cookie } : undefined,
+      })
+    )
+
+  it('sends a session cookie hint to the session-validating app entry, uncached', () => {
+    for (const isHosted of [false, true]) {
+      setEnvFlags({ isHosted })
+      const response = root('', SESSION_COOKIE)
+      expect(response.headers.get('location')).toBe('https://app.sim.test/home')
+      expect(response.headers.get('cache-control')).toBe('private, no-store')
+      expect(response.headers.get('vary')).toBe('Cookie')
+    }
+  })
+
+  it('sends an anonymous self-hosted visitor to sign-in, with or without ?home', () => {
+    setEnvFlags({ isHosted: false })
+    for (const search of ['', '?home']) {
+      const response = root(search)
+      expect(response.headers.get('location')).toBe('https://app.sim.test/login')
+      expect(response.headers.get('cache-control')).toBe('private, no-store')
+    }
+  })
+
+  it('lets an anonymous hosted visitor reach the homepage route', () => {
+    setEnvFlags({ isHosted: true })
+    expect(root().headers.get('location')).toBeNull()
+  })
+
+  it('refuses a scanner at the homepage before the website is fetched', () => {
+    setEnvFlags({ isHosted: true })
+    const response = proxy(
+      new NextRequest('https://app.sim.test/', { headers: { 'user-agent': 'sqlmap/1.7' } })
+    )
+    expect(response.status).toBe(403)
+  })
+
+  it('lets a signed-in hosted visitor open the homepage with ?home', () => {
+    setEnvFlags({ isHosted: true })
+    expect(root('?home', SESSION_COOKIE).headers.get('location')).toBeNull()
+  })
+})

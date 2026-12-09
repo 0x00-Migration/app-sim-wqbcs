@@ -1,0 +1,916 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { networkInterfaces } from 'node:os'
+import path from 'node:path'
+import {
+  ASYNC_JOBS_CAPABILITY,
+  CORE_CONFIGURATION_KEYS,
+  EMAIL_CAPABILITY,
+  EnvCapabilityConfigurationError,
+  getRedisConfigurationError,
+  inspectCapability,
+  inspectOAuthClientCapability,
+  OAUTH_CLIENT_CAPABILITIES,
+  OCR_CAPABILITY,
+  requireCapability,
+  SANDBOX_CAPABILITY,
+  STORAGE_CAPABILITY,
+} from '@sim/deployment-config/env-capabilities'
+import { REGISTRATION_MODES, resolveRegistrationMode } from '@sim/deployment-config/registration'
+import { isLoopbackHostname } from '@sim/security/hostnames'
+import { getSetupCommand } from './capability-config'
+import { composeFileRequiresPostgresPassword } from './compose-database'
+import { listComposeProjects } from './compose-project'
+import { SETUP_CONTEXT } from './context'
+import { portOpen } from './detect'
+import {
+  type EnvFile,
+  type EnvTarget,
+  envValueRefusal,
+  generateSecret,
+  isPlaceholder,
+  isTruthy,
+  isUsableSecret,
+  ROOT,
+  readEnvFile,
+  SECRET_KEYS,
+  SHARED_KEYS,
+  secretRequirement,
+  writeEnvValues,
+} from './env-files'
+import { httpHealth, pgProbe, redisPing } from './probes'
+import { INERT_BROWSER_FLAGS, LOGIN_PROVIDERS } from './twins'
+
+/**
+ * Whether `key` is written with an unescaped `$`, a reference Next, Bun, and
+ * Compose expand against the file it sits in. Copied to another file it can
+ * resolve differently, and copied as a literal it stops expanding, so doctor
+ * leaves such values for the user to mirror by hand.
+ */
+function holdsReference(file: EnvFile, key: string): boolean {
+  return /(^|[^\\])\$/.test(file.verbatim.get(key) ?? '')
+}
+
+/**
+ * Whether `key` holds the same thing in both files. Parsed values hide the one
+ * difference that matters for `$`: `${VAR}` expands while `"\${VAR}"` does not.
+ */
+function sameEnvValue(a: EnvFile, b: EnvFile, key: string): boolean {
+  if (a.vars.get(key) !== b.vars.get(key)) return false
+  if (!holdsReference(a, key) && !holdsReference(b, key)) return true
+  return a.verbatim.get(key) === b.verbatim.get(key)
+}
+
+/** Why doctor cannot copy `key` out of `file` for the user, or `undefined` when it can. */
+function mirrorBlocker(file: EnvFile, key: string, value: string): string | undefined {
+  if (holdsReference(file, key)) {
+    return 'it contains a $ reference, so copy it and the variables it uses by hand'
+  }
+  const refusal = envValueRefusal(value)
+  return refusal && `${refusal}, so copy it by hand`
+}
+
+export type CheckGroup = 'files' | 'schema' | 'consistency' | 'coherence' | 'live'
+export type CheckStatus = 'pass' | 'warn' | 'fail' | 'skip'
+
+export interface Finding {
+  group: CheckGroup
+  status: CheckStatus
+  message: string
+  fix?: string
+  autofix?: () => void
+}
+
+/**
+ * Which env-file topology this install uses. Compose mode writes a single root
+ * `.env` (that's what `docker-compose.*.yml` reads via `env_file`), dev mode
+ * writes the three per-app files. Checking for the wrong one reports a healthy
+ * install as broken, so the layout is derived and every check consults it.
+ */
+export type EnvLayout = 'split' | 'root' | 'none'
+
+export interface CheckContext {
+  env: Record<EnvTarget, EnvFile>
+  layout: EnvLayout
+  /** The file holding app configuration for this layout — what coherence reads. */
+  primary: EnvFile
+  live: boolean
+  /**
+   * The production Compose file, when this root-layout install runs it. Only
+   * that file requires `POSTGRES_PASSWORD` and runs the cron service.
+   */
+  composeFile?: string
+}
+
+/** Split wins when both exist: the per-app files are what a dev run actually loads. */
+function detectLayout(env: Record<EnvTarget, EnvFile>): EnvLayout {
+  if (env.sim.exists || env.realtime.exists || env.db.exists) return 'split'
+  return env.root.exists ? 'root' : 'none'
+}
+
+/** Targets whose files this layout expects to exist. */
+function layoutTargets(layout: EnvLayout): EnvTarget[] {
+  if (layout === 'split') return ['sim', 'realtime', 'db']
+  return layout === 'root' ? ['root'] : []
+}
+
+export function loadCheckContext(live: boolean): CheckContext {
+  const env = {
+    sim: readEnvFile('sim'),
+    realtime: readEnvFile('realtime'),
+    db: readEnvFile('db'),
+    root: readEnvFile('root'),
+  }
+  const layout = detectLayout(env)
+  const composeFile = layout === 'root' ? productionComposeFileInUse() : undefined
+  return {
+    env,
+    layout,
+    primary: layout === 'root' ? env.root : env.sim,
+    live,
+    ...(composeFile ? { composeFile } : {}),
+  }
+}
+
+/**
+ * The production Compose file when this install runs it. A standalone install
+ * only ever runs that file; a source checkout always has it on disk but may run
+ * `docker-compose.local.yml` instead, so there it counts only when Docker
+ * recorded it for a project.
+ */
+function productionComposeFileInUse(): string | undefined {
+  const file = path.join(ROOT, 'docker-compose.prod.yml')
+  if (!existsSync(file)) return undefined
+  if (SETUP_CONTEXT.kind === 'standalone') return file
+  const target = path.resolve(file)
+  const recorded = listComposeProjects().some((project) =>
+    project.files.some((entry) => path.resolve(entry) === target)
+  )
+  return recorded ? file : undefined
+}
+
+export const REQUIRED_APP_KEYS = CORE_CONFIGURATION_KEYS
+
+const REQUIRED_KEYS: Partial<Record<EnvTarget, readonly string[]>> = {
+  sim: REQUIRED_APP_KEYS,
+  realtime: [
+    'DATABASE_URL',
+    'BETTER_AUTH_URL',
+    'BETTER_AUTH_SECRET',
+    'INTERNAL_API_SECRET',
+    'NEXT_PUBLIC_APP_URL',
+    'REDIS_URL',
+  ],
+  db: ['DATABASE_URL'],
+  // Compose's single root .env only carries the secrets that have no safe
+  // interpolation default in docker-compose.*.yml. DATABASE_URL, BETTER_AUTH_URL,
+  // and NEXT_PUBLIC_APP_URL are supplied by `${VAR:-default}` there, so requiring
+  // them here would fail a healthy compose install that never wrote them.
+  root: ['BETTER_AUTH_SECRET', 'ENCRYPTION_KEY', 'INTERNAL_API_SECRET'],
+}
+
+/** Required keys for `target`, including those only the production Compose file needs. */
+function requiredKeys(ctx: CheckContext, target: EnvTarget): readonly string[] {
+  const keys = REQUIRED_KEYS[target] ?? []
+  return target === 'root' && ctx.composeFile ? [...keys, 'CRON_SECRET'] : keys
+}
+
+/** How to apply a missing key once doctor generates it, when recreating containers matters. */
+function missingKeyFollowUp(ctx: CheckContext, key: string): string | undefined {
+  if (key !== 'CRON_SECRET' || !ctx.composeFile) return undefined
+  const containers = /^ {2}cron:/m.test(readFileSync(ctx.composeFile, 'utf8'))
+    ? 'the app and cron containers'
+    : 'the app container'
+  return `doctor --fix generates it; then run npx sim-setup start to recreate ${containers}`
+}
+
+const MIN_32_KEYS = new Set<string>(SECRET_KEYS)
+const URL_KEYS = ['DATABASE_URL', 'BETTER_AUTH_URL', 'NEXT_PUBLIC_APP_URL']
+
+function rel(file: EnvFile): string {
+  return `${file.target === 'root' ? '' : file.target === 'db' ? 'packages/db/' : `apps/${file.target}/`}.env`
+}
+
+function checkFiles(ctx: CheckContext): Finding[] {
+  if (ctx.layout === 'none') {
+    return [
+      {
+        group: 'files',
+        status: 'fail',
+        message: 'no env files found',
+        fix: 'run: npx sim-setup',
+      },
+    ]
+  }
+  const findings: Finding[] = []
+  for (const target of layoutTargets(ctx.layout)) {
+    const file = ctx.env[target]
+    if (file.exists) {
+      findings.push({
+        group: 'files',
+        status: 'pass',
+        message: `${rel(file)} exists`,
+      })
+      continue
+    }
+    const canSeed = target !== 'sim' && ctx.env.sim.exists
+    findings.push({
+      group: 'files',
+      status: 'fail',
+      message: `${rel(file)} is missing`,
+      fix: canSeed
+        ? `run doctor --fix to seed it from apps/${target === 'db' ? '../packages/db' : target}/.env.example + apps/sim/.env`
+        : 'run: npx sim-setup',
+      autofix: canSeed
+        ? () => {
+            const keys = target === 'db' ? ['DATABASE_URL'] : [...SHARED_KEYS]
+            const values: Record<string, string> = {}
+            for (const key of keys) {
+              const value = ctx.env.sim.vars.get(key)
+              // Skip placeholders so seeding never copies an .env.example stub
+              // into the new file (matches autofixForMissing).
+              if (value && !isPlaceholder(value) && !mirrorBlocker(ctx.env.sim, key, value)) {
+                values[key] = value
+              }
+            }
+            writeEnvValues(target, values)
+          }
+        : undefined,
+    })
+  }
+  return findings
+}
+
+function autofixForMissing(
+  ctx: CheckContext,
+  target: EnvTarget,
+  key: string
+): (() => void) | undefined {
+  const simValue = ctx.env.sim.vars.get(key)
+  if (
+    target !== 'sim' &&
+    (SHARED_KEYS as readonly string[]).includes(key) &&
+    simValue &&
+    !isPlaceholder(simValue)
+  ) {
+    // A generated secret would differ from the app's, so a value doctor can't copy gets no fix.
+    if (mirrorBlocker(ctx.env.sim, key, simValue)) return undefined
+    return () => writeEnvValues(target, { [key]: simValue })
+  }
+  if (MIN_32_KEYS.has(key)) {
+    return () => writeEnvValues(target, { [key]: generateSecret() })
+  }
+  return undefined
+}
+
+function checkSchema(ctx: CheckContext): Finding[] {
+  const findings: Finding[] = []
+  const production = process.env.NODE_ENV === 'production'
+  for (const target of layoutTargets(ctx.layout)) {
+    const file = ctx.env[target]
+    if (!file.exists) continue
+    const missing: string[] = []
+    for (const key of requiredKeys(ctx, target)) {
+      const value = file.vars.get(key)
+      if (!value) {
+        missing.push(key)
+        findings.push({
+          group: 'schema',
+          status: 'fail',
+          message: `${rel(file)}: ${key} is missing or empty`,
+          fix:
+            missingKeyFollowUp(ctx, key) ??
+            (MIN_32_KEYS.has(key) ? 'doctor --fix generates it' : `set ${key} in ${rel(file)}`),
+          autofix: autofixForMissing(ctx, target, key),
+        })
+        continue
+      }
+      if (isPlaceholder(value)) {
+        // Same fix as a missing key: a shared secret is mirrored from the app, never regenerated.
+        const autofix = MIN_32_KEYS.has(key) ? autofixForMissing(ctx, target, key) : undefined
+        findings.push({
+          group: 'schema',
+          status: production ? 'fail' : 'warn',
+          message: `${rel(file)}: ${key} still has the .env.example placeholder`,
+          fix: autofix
+            ? 'doctor --fix sets a real value'
+            : `replace the placeholder in ${rel(file)}`,
+          autofix,
+        })
+        continue
+      }
+      if (MIN_32_KEYS.has(key) && !isUsableSecret(key, value)) {
+        findings.push({
+          group: 'schema',
+          status: 'fail',
+          message: `${rel(file)}: ${key} ${secretRequirement(key)}`,
+          fix: 'generate a new one with `openssl rand -hex 32` (rotating it invalidates existing sessions/encrypted data)',
+        })
+        continue
+      }
+      if (URL_KEYS.includes(key)) {
+        try {
+          new URL(value)
+        } catch {
+          findings.push({
+            group: 'schema',
+            status: 'fail',
+            message: `${rel(file)}: ${key} is not a valid URL (${value})`,
+            fix: `correct ${key} in ${rel(file)}`,
+          })
+        }
+      }
+      if (key === 'REDIS_URL') {
+        const redisError = getRedisConfigurationError(file.vars)
+        if (redisError) {
+          findings.push({
+            group: 'schema',
+            status: 'fail',
+            message: `${rel(file)}: ${redisError}`,
+            fix: `correct the Redis settings in ${rel(file)}`,
+          })
+        }
+      }
+    }
+    if (target === 'root') findings.push(...checkPostgresPassword(ctx))
+    if (missing.length === 0 && findings.every((f) => !f.message.startsWith(rel(file)))) {
+      findings.push({
+        group: 'schema',
+        status: 'pass',
+        message: `${rel(file)}: required keys valid`,
+      })
+    }
+  }
+  return findings
+}
+
+/**
+ * The production Compose file refuses to start without `POSTGRES_PASSWORD`. It
+ * must match the password the data volume was created with, so doctor never
+ * invents one: `sim-setup start` picks the right value for the volume.
+ */
+function checkPostgresPassword(ctx: CheckContext): Finding[] {
+  if (!ctx.composeFile || !composeFileRequiresPostgresPassword(ctx.composeFile)) return []
+  if (ctx.env.root.vars.get('POSTGRES_PASSWORD') || process.env.POSTGRES_PASSWORD) return []
+  return [
+    {
+      group: 'schema',
+      status: 'fail',
+      message: `.env: POSTGRES_PASSWORD is missing — ${path.basename(ctx.composeFile)} will not start without it`,
+      fix: 'run: npx sim-setup start (it writes the password matching your database volume)',
+    },
+  ]
+}
+
+/**
+ * The browser finds realtime from `NEXT_PUBLIC_SOCKET_URL`, else from the page
+ * origin when that origin is not loopback (`getSocketUrl` in the app). A page
+ * served straight from the app's :3000 then looks for realtime on :3000, where
+ * nothing answers; a proxied origin works when the proxy routes `/socket.io`.
+ */
+function checkSocketUrl(vars: ReadonlyMap<string, string>): Finding[] {
+  const appUrl = vars.get('NEXT_PUBLIC_APP_URL')
+  // The browser trims the override and ignores it when blank, as getSocketUrl does.
+  if (!appUrl || vars.get('NEXT_PUBLIC_SOCKET_URL')?.trim()) return []
+  let origin: URL
+  try {
+    origin = new URL(appUrl)
+  } catch {
+    return []
+  }
+  if (isLoopbackHostname(origin.hostname) || origin.port !== '3000') return []
+  return [
+    {
+      group: 'coherence',
+      status: 'warn',
+      message:
+        'NEXT_PUBLIC_APP_URL serves the app directly on :3000 but NEXT_PUBLIC_SOCKET_URL is unset — the browser looks for the realtime server on :3000 instead of :3002',
+      fix: `set NEXT_PUBLIC_SOCKET_URL=${origin.protocol}//${origin.hostname}:3002, or serve Sim behind a reverse proxy that routes /socket.io to realtime :3002`,
+    },
+  ]
+}
+
+function checkConsistency(ctx: CheckContext): Finding[] {
+  // Consistency is about the same key agreeing across files; a single root
+  // file has nothing to disagree with.
+  if (ctx.layout !== 'split') {
+    return ctx.layout === 'root'
+      ? [
+          {
+            group: 'consistency',
+            status: 'skip',
+            message: 'single .env — nothing to mirror',
+          },
+        ]
+      : []
+  }
+  const findings: Finding[] = []
+  const { sim, realtime, db } = ctx.env
+  if (sim.exists && realtime.exists) {
+    for (const key of SHARED_KEYS) {
+      const simValue = sim.vars.get(key)
+      const realtimeValue = realtime.vars.get(key)
+      if (!simValue || !realtimeValue) continue
+      if (!sameEnvValue(sim, realtime, key)) {
+        const blocker = mirrorBlocker(sim, key, simValue)
+        findings.push({
+          group: 'consistency',
+          status: 'fail',
+          message: `${key} differs between apps/sim/.env and apps/realtime/.env`,
+          fix: blocker
+            ? `mirror the apps/sim/.env value: ${blocker}`
+            : 'doctor --fix mirrors the apps/sim/.env value',
+          autofix: blocker ? undefined : () => writeEnvValues('realtime', { [key]: simValue }),
+        })
+      }
+    }
+  }
+  if (sim.exists && db.exists) {
+    const simDsn = sim.vars.get('DATABASE_URL')
+    const dbDsn = db.vars.get('DATABASE_URL')
+    if (simDsn && dbDsn && !sameEnvValue(sim, db, 'DATABASE_URL')) {
+      const blocker = mirrorBlocker(sim, 'DATABASE_URL', simDsn)
+      findings.push({
+        group: 'consistency',
+        status: 'fail',
+        message:
+          'DATABASE_URL differs between apps/sim/.env and packages/db/.env — migrations would hit a different database',
+        fix: blocker
+          ? `mirror the apps/sim/.env value: ${blocker}`
+          : 'doctor --fix mirrors the apps/sim/.env value',
+        autofix: blocker ? undefined : () => writeEnvValues('db', { DATABASE_URL: simDsn }),
+      })
+    }
+  }
+  if (findings.length === 0) {
+    findings.push({
+      group: 'consistency',
+      status: 'pass',
+      message: 'shared env subset is in sync across files',
+    })
+  }
+  return findings
+}
+
+function checkCoherence(ctx: CheckContext): Finding[] {
+  const findings: Finding[] = []
+  const sim = ctx.primary
+  if (!sim.exists) return findings
+  const capabilityChecks = [
+    {
+      command: getSetupCommand(ASYNC_JOBS_CAPABILITY.id),
+      resolve: () => requireCapability(ASYNC_JOBS_CAPABILITY, sim.vars),
+    },
+    {
+      command: getSetupCommand(SANDBOX_CAPABILITY.id),
+      resolve: () => {
+        const inspection = inspectCapability(SANDBOX_CAPABILITY, sim.vars)
+        if (inspection.error) throw inspection.error
+        return inspection
+      },
+    },
+    {
+      command: getSetupCommand(OCR_CAPABILITY.id),
+      resolve: () => requireCapability(OCR_CAPABILITY, sim.vars),
+    },
+  ]
+  for (const check of capabilityChecks) {
+    try {
+      check.resolve()
+    } catch (error) {
+      if (!(error instanceof EnvCapabilityConfigurationError)) throw error
+      findings.push({
+        group: 'coherence',
+        status: 'fail',
+        message: error.message,
+        fix: check.command,
+      })
+    }
+  }
+  const appUrl = sim.vars.get('NEXT_PUBLIC_APP_URL')
+  if (appUrl) {
+    try {
+      const host = new URL(appUrl).hostname
+      if (host === 'sim.ai' || host.endsWith('.sim.ai')) {
+        findings.push({
+          group: 'coherence',
+          status: 'warn',
+          message: `NEXT_PUBLIC_APP_URL points at ${host} — this flips isHosted=true and disables self-host overrides`,
+          fix: 'use your own domain or http://localhost:3000',
+        })
+      }
+    } catch {
+      // schema group already reports the invalid URL
+    }
+  }
+  try {
+    requireCapability(STORAGE_CAPABILITY, sim.vars)
+  } catch (error) {
+    if (!(error instanceof EnvCapabilityConfigurationError)) throw error
+    findings.push({
+      group: 'coherence',
+      status: 'fail',
+      message: error.message,
+      fix: getSetupCommand(STORAGE_CAPABILITY.id),
+    })
+  }
+  findings.push(...checkRegistrationMode(sim))
+
+  for (const { server, client } of INERT_BROWSER_FLAGS) {
+    const clientValue = sim.vars.get(client)
+    if (clientValue === undefined) continue
+    const needsServer =
+      server !== undefined && isTruthy(clientValue) && sim.vars.get(server) === undefined
+    findings.push({
+      group: 'coherence',
+      status: 'warn',
+      message: `${client} is set but no longer does anything — the browser reads this from the server`,
+      fix: needsServer ? `set ${server}=${clientValue} and remove ${client}` : `remove ${client}`,
+    })
+  }
+
+  const disableAuth = sim.vars.get('DISABLE_AUTH')
+  if (
+    isTruthy(disableAuth) &&
+    ctx.env.realtime.exists &&
+    !isTruthy(ctx.env.realtime.vars.get('DISABLE_AUTH'))
+  ) {
+    findings.push({
+      group: 'coherence',
+      status: 'fail',
+      message:
+        'DISABLE_AUTH is on in apps/sim/.env but not apps/realtime/.env — the socket server still enforces auth, so the canvas breaks silently',
+      fix: 'doctor --fix mirrors it into apps/realtime/.env',
+      autofix: () => writeEnvValues('realtime', { DISABLE_AUTH: disableAuth as string }),
+    })
+  }
+
+  const email = inspectCapability(EMAIL_CAPABILITY, sim.vars)
+  const emailConfigured = email.configured
+  if (email.error) {
+    findings.push({
+      group: 'coherence',
+      status: 'fail',
+      message: email.error.message,
+      fix: getSetupCommand(EMAIL_CAPABILITY.id),
+    })
+  }
+  if (isTruthy(sim.vars.get('EMAIL_VERIFICATION_ENABLED')) && !emailConfigured) {
+    findings.push({
+      group: 'coherence',
+      status: 'fail',
+      message:
+        'EMAIL_VERIFICATION_ENABLED is on but no mail provider is configured — the app must bypass verification to avoid locking out new users',
+      fix: `${getSetupCommand(EMAIL_CAPABILITY.id)}, or turn verification off`,
+    })
+  }
+
+  for (const providerId of Object.keys(OAUTH_CLIENT_CAPABILITIES)) {
+    const oauth = inspectOAuthClientCapability(providerId, sim.vars)
+    if (oauth.state !== 'partial' && oauth.state !== 'invalid') continue
+    findings.push({
+      group: 'coherence',
+      status: 'fail',
+      message: `${providerId} OAuth is partially configured — missing ${oauth.missingFields.join(', ')}`,
+      fix: oauth.setupCommand,
+    })
+  }
+
+  const featureRules: Array<{
+    flag: string
+    needs: string[]
+    label: string
+  }> = [
+    {
+      flag: 'BILLING_ENABLED',
+      needs: ['STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET'],
+      label: 'billing',
+    },
+    {
+      flag: 'SLACK_EXTENDED_SCOPES',
+      needs: ['SLACK_SIGNING_SECRET'],
+      label: 'native Slack triggers',
+    },
+    { flag: 'SSO_ENABLED', needs: ['SSO_ISSUER'], label: 'SSO' },
+  ]
+  for (const rule of featureRules) {
+    if (!isTruthy(sim.vars.get(rule.flag))) continue
+    const missing = rule.needs.filter((key) => !sim.vars.get(key)?.trim())
+    if (missing.length > 0) {
+      findings.push({
+        group: 'coherence',
+        status: 'fail',
+        message: `${rule.flag} is on but ${missing.join(', ')} is not set — ${rule.label} will fail at runtime`,
+        fix: `set ${missing.join(', ')} or remove ${rule.flag}`,
+      })
+    }
+  }
+  if (
+    Boolean(sim.vars.get('TURNSTILE_SECRET_KEY')) !==
+    Boolean(sim.vars.get('NEXT_PUBLIC_TURNSTILE_SITE_KEY'))
+  ) {
+    findings.push({
+      group: 'coherence',
+      status: 'fail',
+      message:
+        'Turnstile is half-configured — TURNSTILE_SECRET_KEY and NEXT_PUBLIC_TURNSTILE_SITE_KEY must both be set',
+      fix: 'set the missing Turnstile var or remove both',
+    })
+  }
+  for (const provider of LOGIN_PROVIDERS) {
+    if (Boolean(sim.vars.get(provider.idKey)) !== Boolean(sim.vars.get(provider.secretKey))) {
+      findings.push({
+        group: 'coherence',
+        status: 'fail',
+        message: `${provider.label} login is half-configured — ${provider.idKey} and ${provider.secretKey} must both be set`,
+        fix: 'set the missing credential or remove both',
+      })
+    }
+  }
+
+  findings.push(...checkSocketUrl(sim.vars))
+
+  if (findings.length === 0) {
+    findings.push({
+      group: 'coherence',
+      status: 'pass',
+      message: 'no conflicting settings',
+    })
+  }
+  return findings
+}
+
+/**
+ * Validates `REGISTRATION_MODE` and points the variables it replaced at their
+ * equivalent, using the same resolver the app runs so doctor and the server
+ * cannot disagree about what a file means.
+ */
+function checkRegistrationMode(sim: EnvFile): Finding[] {
+  const { mode, warnings } = resolveRegistrationMode((name) => sim.vars.get(name))
+  const findings: Finding[] = []
+  for (const warning of warnings) {
+    if (warning.code === 'invalid-mode') {
+      findings.push({
+        group: 'coherence',
+        status: 'fail',
+        message: `REGISTRATION_MODE="${warning.details.value}" is not a recognized value — the app closes self-serve registration until it is corrected`,
+        fix: `set REGISTRATION_MODE to one of ${REGISTRATION_MODES.join(', ')}`,
+      })
+    } else if (warning.code === 'deprecated-variables') {
+      const names = warning.details.variables.join(', ')
+      findings.push({
+        group: 'coherence',
+        status: 'warn',
+        message: `deprecated registration variables are set (${names}) — REGISTRATION_MODE replaces them`,
+        fix: `set REGISTRATION_MODE=${mode} and remove ${names}`,
+      })
+    } else {
+      findings.push({
+        group: 'coherence',
+        status: 'warn',
+        message: `REGISTRATION_MODE=${warning.details.configured} resolves to ${mode} because deprecated registration variables are more restrictive`,
+        fix: `set REGISTRATION_MODE=${mode} and remove the deprecated variables, or remove them to keep ${warning.details.configured}`,
+      })
+    }
+  }
+  return findings
+}
+
+async function checkDatabase(sim: EnvFile): Promise<Finding[]> {
+  const findings: Finding[] = []
+  const dsn = sim.vars.get('DATABASE_URL')
+  const dsnPassword = (() => {
+    try {
+      return dsn ? new URL(dsn).password : null
+    } catch {
+      return null
+    }
+  })()
+  if (dsn && dsnPassword !== null && !isPlaceholder(dsnPassword)) {
+    const probe = await pgProbe(dsn)
+    if (!probe.ok) {
+      findings.push({
+        group: 'live',
+        status: 'fail',
+        message: `database unreachable: ${probe.error}`,
+        fix: 'start Postgres (npx sim-setup can manage a pgvector container) or fix DATABASE_URL',
+      })
+    } else {
+      findings.push({
+        group: 'live',
+        status: 'pass',
+        message: 'database reachable',
+      })
+      if (!probe.pgvectorAvailable) {
+        findings.push({
+          group: 'live',
+          status: 'fail',
+          message: 'pgvector extension is not available on this Postgres',
+          fix: 'use the pgvector/pgvector:pg17 image or install the extension',
+        })
+      }
+      const { applied, journal } = probe.migrations ?? {
+        applied: null,
+        journal: null,
+      }
+      if (applied === null) {
+        findings.push({
+          group: 'live',
+          status: 'fail',
+          message: 'migrations have never run on this database',
+          fix: 'cd packages/db && bun run db:migrate',
+        })
+      } else if (journal !== null && applied < journal) {
+        findings.push({
+          group: 'live',
+          status: 'warn',
+          message: `database has ${applied}/${journal} migrations applied`,
+          fix: 'cd packages/db && bun run db:migrate',
+        })
+      } else {
+        findings.push({
+          group: 'live',
+          status: 'pass',
+          message:
+            journal === null
+              ? `database has ${applied} migrations applied`
+              : `migrations up to date (${applied})`,
+        })
+      }
+    }
+  } else {
+    findings.push({
+      group: 'live',
+      status: 'skip',
+      message: 'database: DATABASE_URL not usable yet',
+    })
+  }
+
+  return findings
+}
+
+async function checkRedis(sim: EnvFile): Promise<Finding[]> {
+  // With no env file yet the files check already reports it; a Redis failure would only repeat it.
+  if (!sim.exists) {
+    return [{ group: 'live', status: 'skip', message: 'redis: no env file yet' }]
+  }
+  const redisUrl = sim.vars.get('REDIS_URL')
+  // A Compose install's REDIS_URL comes from the service definition, not the root .env.
+  if (!redisUrl && sim.target === 'root') {
+    return [{ group: 'live', status: 'skip', message: 'redis: REDIS_URL is set by Compose' }]
+  }
+  if (!redisUrl || getRedisConfigurationError(sim.vars)) {
+    return [
+      {
+        group: 'live',
+        status: 'fail',
+        message: 'redis: REDIS_URL is missing or invalid',
+        fix: 'set REDIS_URL to a reachable redis:// or rediss:// URL (npx sim-setup can manage a Redis container)',
+      },
+    ]
+  }
+  const ping = await redisPing(redisUrl)
+  return [
+    ping.ok
+      ? { group: 'live', status: 'pass', message: 'redis reachable' }
+      : {
+          group: 'live',
+          status: 'fail',
+          message: `redis unreachable: ${ping.error}`,
+          fix: 'start Redis (npx sim-setup can manage a Redis container) or fix REDIS_URL',
+        },
+  ]
+}
+
+async function checkService(label: string, port: number, url: string): Promise<Finding[]> {
+  if (!(await portOpen(port))) {
+    return [
+      {
+        group: 'live',
+        status: 'skip',
+        message: `${label}: not running on :${port}`,
+      },
+    ]
+  }
+  if (await httpHealth(url)) {
+    return [
+      {
+        group: 'live',
+        status: 'pass',
+        message: `${label} healthy on :${port}`,
+      },
+    ]
+  }
+  return [
+    {
+      group: 'live',
+      status: 'fail',
+      message: `${label}: something is on :${port} but ${url} is not answering`,
+      fix: 'check the dev server logs',
+    },
+  ]
+}
+
+/** The Docker bridge address Compose's `host-gateway` points at when the host does not report one. */
+const DEFAULT_DOCKER_BRIDGE = '172.17.0.1'
+
+/** The host's `docker0` IPv4 address, which `host.docker.internal` resolves to on Linux. */
+function dockerBridgeAddress(): string {
+  const bridge = networkInterfaces().docker0?.find((entry) => entry.family === 'IPv4')
+  return bridge?.address ?? DEFAULT_DOCKER_BRIDGE
+}
+
+/**
+ * Where doctor, running on the host, probes the Ollama a Compose app reaches
+ * through `host.docker.internal` — a name the host itself usually cannot
+ * resolve. Ollama may listen on loopback (Docker Desktop forwards to it) or,
+ * as the setup advice recommends on Linux, only on the Docker bridge address.
+ */
+function hostOllamaUrls(ollamaUrl: string, compose: boolean): string[] {
+  if (!compose) return [ollamaUrl]
+  try {
+    const url = new URL(ollamaUrl)
+    if (url.hostname !== 'host.docker.internal') return [ollamaUrl]
+    return ['localhost', dockerBridgeAddress()].map((host) => {
+      url.hostname = host
+      return url.toString()
+    })
+  } catch {
+    return [ollamaUrl]
+  }
+}
+
+/**
+ * The Compose service a compose install's `OLLAMA_URL` names, such as `ollama`
+ * from the bundled overlay. A single-label host other than `localhost` resolves
+ * only on the Compose network, so the host cannot probe it.
+ */
+function composeServiceHost(ollamaUrl: string, compose: boolean): string | null {
+  if (!compose) return null
+  try {
+    const { hostname } = new URL(ollamaUrl)
+    return /^[a-z0-9_-]+$/i.test(hostname) && !isLoopbackHostname(hostname) ? hostname : null
+  } catch {
+    return null
+  }
+}
+
+async function checkOllama(sim: EnvFile, compose: boolean): Promise<Finding[]> {
+  const ollamaUrl = sim.vars.get('OLLAMA_URL')
+  if (!ollamaUrl) return []
+  const service = composeServiceHost(ollamaUrl, compose)
+  if (service) {
+    return [
+      {
+        group: 'live',
+        status: 'skip',
+        message: `ollama: OLLAMA_URL names the Compose service "${service}", reachable only inside the stack`,
+      },
+    ]
+  }
+  let reachable = false
+  for (const probeUrl of hostOllamaUrls(ollamaUrl, compose)) {
+    if (await httpHealth(`${probeUrl.replace(/\/$/, '')}/api/tags`)) {
+      reachable = true
+      break
+    }
+  }
+  return [
+    reachable
+      ? { group: 'live', status: 'pass', message: 'ollama reachable' }
+      : {
+          group: 'live',
+          status: 'warn',
+          message: 'OLLAMA_URL is set but Ollama is not answering',
+          fix: 'start Ollama or remove OLLAMA_URL',
+        },
+  ]
+}
+
+/**
+ * The five probes are independent, so they run concurrently — serially this is
+ * the sum of every timeout (~17s worst case) on a command whose whole job is to
+ * tell you what's broken. Results are concatenated in a fixed order so the
+ * report stays deterministic regardless of which probe settles first.
+ */
+async function checkLive(ctx: CheckContext): Promise<Finding[]> {
+  const sim = ctx.primary
+  const [database, redis, app, realtime, ollama] = await Promise.all([
+    checkDatabase(sim),
+    checkRedis(sim),
+    checkService('app', 3000, 'http://localhost:3000/api/health'),
+    checkService('realtime', 3002, 'http://localhost:3002/health'),
+    checkOllama(sim, ctx.layout === 'root'),
+  ])
+  return [...database, ...redis, ...app, ...realtime, ...ollama]
+}
+
+export async function runChecks(ctx: CheckContext, groups?: CheckGroup[]): Promise<Finding[]> {
+  const findings: Finding[] = [
+    ...checkFiles(ctx),
+    ...checkSchema(ctx),
+    ...checkConsistency(ctx),
+    ...checkCoherence(ctx),
+  ]
+  if (ctx.live) findings.push(...(await checkLive(ctx)))
+  return groups ? findings.filter((f) => groups.includes(f.group)) : findings
+}

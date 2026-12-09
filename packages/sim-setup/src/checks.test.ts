@@ -1,0 +1,467 @@
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const { fakeRoot, mockSpawnSync, mockHttpHealth } = vi.hoisted(() => {
+  const { mkdtempSync } = require('node:fs') as typeof import('node:fs')
+  const { tmpdir } = require('node:os') as typeof import('node:os')
+  const { join } = require('node:path') as typeof import('node:path')
+  return {
+    fakeRoot: mkdtempSync(join(tmpdir(), 'sim-setup-checks-')),
+    mockSpawnSync: vi.fn(() => ({ status: 1, stdout: '', stderr: '' })),
+    mockHttpHealth: vi.fn(async (_url: string) => false),
+  }
+})
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:child_process')>()
+  return { ...actual, spawnSync: mockSpawnSync }
+})
+
+vi.mock('./probes', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./probes')>()
+  return { ...actual, httpHealth: mockHttpHealth }
+})
+
+vi.mock('./context', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./context')>()
+  return { ...actual, SETUP_CONTEXT: { kind: 'source', root: fakeRoot } }
+})
+
+import { type CheckContext, loadCheckContext, runChecks } from './checks'
+import { type EnvFile, type EnvTarget, parseEnv } from './env-files'
+
+function envFile(target: EnvTarget, values: Record<string, string> = {}): EnvFile {
+  return {
+    target,
+    path: `${target}.env`,
+    exists: target === 'root',
+    content: '',
+    vars: new Map(Object.entries(values)),
+    verbatim: new Map(Object.entries(values)),
+  }
+}
+
+function rootContext(values: Record<string, string>): CheckContext {
+  const root = envFile('root', values)
+  return {
+    layout: 'root',
+    primary: root,
+    live: false,
+    env: {
+      root,
+      sim: envFile('sim'),
+      realtime: envFile('realtime'),
+      db: envFile('db'),
+    },
+  }
+}
+
+describe('setup coherence checks', () => {
+  it('requires a signing secret when native Slack triggers are enabled', async () => {
+    const findings = await runChecks(
+      rootContext({
+        SLACK_EXTENDED_SCOPES: 'true',
+      }),
+      ['coherence']
+    )
+
+    expect(findings).toContainEqual({
+      group: 'coherence',
+      status: 'fail',
+      message:
+        'SLACK_EXTENDED_SCOPES is on but SLACK_SIGNING_SECRET is not set — native Slack triggers will fail at runtime',
+      fix: 'set SLACK_SIGNING_SECRET or remove SLACK_EXTENDED_SCOPES',
+    })
+  })
+
+  it('treats a whitespace-only Slack signing secret as missing', async () => {
+    const findings = await runChecks(
+      rootContext({
+        SLACK_EXTENDED_SCOPES: 'true',
+        SLACK_SIGNING_SECRET: '   ',
+      }),
+      ['coherence']
+    )
+
+    expect(findings).toContainEqual({
+      group: 'coherence',
+      status: 'fail',
+      message:
+        'SLACK_EXTENDED_SCOPES is on but SLACK_SIGNING_SECRET is not set — native Slack triggers will fail at runtime',
+      fix: 'set SLACK_SIGNING_SECRET or remove SLACK_EXTENDED_SCOPES',
+    })
+  })
+
+  it('accepts an enterprise feature set on the server alone', async () => {
+    const findings = await runChecks(
+      rootContext({ ENTERPRISE_ENABLED: 'true', CUSTOM_BLOCKS_ENABLED: 'false' }),
+      ['coherence']
+    )
+
+    expect(findings.filter((finding) => /ENTERPRISE|CUSTOM_BLOCKS/.test(finding.message))).toEqual(
+      []
+    )
+  })
+
+  it('points a leftover enterprise browser twin at the server variable it never set', async () => {
+    const findings = await runChecks(rootContext({ NEXT_PUBLIC_SSO_ENABLED: 'true' }), [
+      'coherence',
+    ])
+
+    expect(findings).toContainEqual({
+      group: 'coherence',
+      status: 'warn',
+      message:
+        'NEXT_PUBLIC_SSO_ENABLED is set but no longer does anything — the browser reads this from the server',
+      fix: 'set SSO_ENABLED=true and remove NEXT_PUBLIC_SSO_ENABLED',
+    })
+  })
+
+  it('points a leftover server-switch browser twin at its server variable', async () => {
+    const findings = await runChecks(rootContext({ NEXT_PUBLIC_E2B_ENABLED: 'true' }), [
+      'coherence',
+    ])
+
+    expect(findings).toContainEqual({
+      group: 'coherence',
+      status: 'warn',
+      message:
+        'NEXT_PUBLIC_E2B_ENABLED is set but no longer does anything — the browser reads this from the server',
+      fix: 'set E2B_ENABLED=true and remove NEXT_PUBLIC_E2B_ENABLED',
+    })
+  })
+
+  it('asks only for removal when the server variable is already set', async () => {
+    const findings = await runChecks(
+      rootContext({ ENTERPRISE_ENABLED: 'true', NEXT_PUBLIC_ENTERPRISE_ENABLED: 'true' }),
+      ['coherence']
+    )
+
+    expect(findings).toContainEqual(
+      expect.objectContaining({
+        status: 'warn',
+        fix: 'remove NEXT_PUBLIC_ENTERPRISE_ENABLED',
+      })
+    )
+  })
+})
+
+describe('realtime reachability from the browser', () => {
+  async function socketFindings(appUrl: string) {
+    const findings = await runChecks(rootContext({ NEXT_PUBLIC_APP_URL: appUrl }), ['coherence'])
+    return findings.filter((finding) => finding.message.includes('NEXT_PUBLIC_SOCKET_URL'))
+  }
+
+  it.each(['https://sim.example.com', 'http://sim.internal:8080', 'http://[::1]:3000'])(
+    'does not warn when %s is proxied or loopback',
+    async (appUrl) => {
+      expect(await socketFindings(appUrl)).toEqual([])
+    }
+  )
+
+  it('treats a blank NEXT_PUBLIC_SOCKET_URL as unset, as the browser does', async () => {
+    const findings = await runChecks(
+      rootContext({
+        NEXT_PUBLIC_APP_URL: 'http://192.168.1.10:3000',
+        NEXT_PUBLIC_SOCKET_URL: '  ',
+      }),
+      ['coherence']
+    )
+
+    expect(
+      findings.filter((finding) => finding.message.includes('NEXT_PUBLIC_SOCKET_URL'))
+    ).toEqual([expect.objectContaining({ status: 'warn' })])
+  })
+
+  it('points an app served directly on :3000 at realtime on :3002', async () => {
+    expect(await socketFindings('http://192.168.1.10:3000')).toEqual([
+      expect.objectContaining({
+        status: 'warn',
+        fix: expect.stringContaining('NEXT_PUBLIC_SOCKET_URL=http://192.168.1.10:3002'),
+      }),
+    ])
+  })
+})
+
+describe("doctor probing a Compose install's host Ollama", () => {
+  async function ollamaFinding() {
+    const ctx = { ...rootContext({ OLLAMA_URL: 'http://host.docker.internal:11434' }), live: true }
+    const findings = await runChecks(ctx, ['live'])
+    return findings.find((finding) => finding.message.toLowerCase().includes('ollama'))
+  }
+
+  it('passes when Ollama answers only on the Docker bridge address', async () => {
+    mockHttpHealth.mockImplementation(async (url: string) => !url.includes('localhost'))
+
+    expect(await ollamaFinding()).toMatchObject({ status: 'pass' })
+  })
+
+  it('does not probe a Compose-internal Ollama service from the host', async () => {
+    mockHttpHealth.mockImplementation(async () => false)
+    const ctx = { ...rootContext({ OLLAMA_URL: 'http://ollama:11434' }), live: true }
+
+    const findings = await runChecks(ctx, ['live'])
+
+    expect(findings.find((finding) => finding.message.includes('ollama'))).toMatchObject({
+      status: 'skip',
+    })
+    expect(mockHttpHealth).not.toHaveBeenCalledWith('http://ollama:11434/api/tags')
+  })
+
+  it('warns when Ollama answers on neither loopback nor the bridge', async () => {
+    mockHttpHealth.mockImplementation(async () => false)
+
+    expect(await ollamaFinding()).toMatchObject({ status: 'warn' })
+  })
+})
+
+describe('Compose root .env required keys', () => {
+  const secrets = [
+    `BETTER_AUTH_SECRET=${'a'.repeat(32)}`,
+    `ENCRYPTION_KEY=${'b'.repeat(64)}`,
+    `INTERNAL_API_SECRET=${'c'.repeat(32)}`,
+  ].join('\n')
+  const prodFile = path.join(fakeRoot, 'docker-compose.prod.yml')
+  const localFile = path.join(fakeRoot, 'docker-compose.local.yml')
+
+  /** A source checkout whose root .env holds `env` while Docker reports `runningFile` for it. */
+  async function schemaFindings(env: string, runningFile: string) {
+    rmSync(fakeRoot, { recursive: true, force: true })
+    mkdirSync(fakeRoot, { recursive: true })
+    writeFileSync(path.join(fakeRoot, '.env'), `${env}\n`)
+    writeFileSync(
+      prodFile,
+      `services:\n  cron:\n    image: cron\n  db:\n    environment:\n      - POSTGRES_PASSWORD=\${POSTGRES_PASSWORD:?is required}\n`
+    )
+    writeFileSync(localFile, 'services:\n  db:\n    image: pgvector\n')
+    mockSpawnSync.mockReturnValue({
+      status: 0,
+      stdout: JSON.stringify([{ Name: 'sim', Status: 'running(5)', ConfigFiles: runningFile }]),
+      stderr: '',
+    })
+    return runChecks(loadCheckContext(false), ['schema'])
+  }
+
+  const about = (key: string, findings: Awaited<ReturnType<typeof runChecks>>) =>
+    findings.filter((finding) => finding.message.includes(key))
+
+  beforeEach(() => vi.stubEnv('POSTGRES_PASSWORD', undefined))
+
+  it('generates a missing CRON_SECRET, without which the cron service never runs', async () => {
+    const findings = await schemaFindings(secrets, prodFile)
+
+    expect(about('CRON_SECRET', findings)).toEqual([
+      expect.objectContaining({
+        status: 'fail',
+        fix: expect.stringContaining('the app and cron containers'),
+        autofix: expect.any(Function),
+      }),
+    ])
+  })
+
+  it('reports a missing POSTGRES_PASSWORD the Compose file requires without inventing one', async () => {
+    const findings = await schemaFindings(`${secrets}\nCRON_SECRET=${'d'.repeat(32)}`, prodFile)
+
+    const postgres = about('POSTGRES_PASSWORD', findings)
+    expect(postgres).toEqual([
+      expect.objectContaining({ status: 'fail', fix: expect.stringContaining('sim-setup start') }),
+    ])
+    expect(postgres[0]?.autofix).toBeUndefined()
+  })
+
+  it('accepts a POSTGRES_PASSWORD exported in the shell, which Compose reads over .env', async () => {
+    vi.stubEnv('POSTGRES_PASSWORD', 'from-shell')
+
+    const findings = await schemaFindings(`${secrets}\nCRON_SECRET=${'d'.repeat(32)}`, prodFile)
+
+    expect(about('POSTGRES_PASSWORD', findings)).toEqual([])
+  })
+
+  it('holds a checkout running docker-compose.local.yml to neither production-only key', async () => {
+    const findings = await schemaFindings(secrets, localFile)
+
+    expect(about('POSTGRES_PASSWORD', findings)).toEqual([])
+    expect(about('CRON_SECRET', findings)).toEqual([])
+  })
+})
+
+describe('registration mode checks', () => {
+  function registrationFindings(findings: Awaited<ReturnType<typeof runChecks>>) {
+    return findings.filter((finding) =>
+      /REGISTRATION|EMAIL_SIGNUP|EMAIL_PASSWORD_SIGNUP/.test(finding.message)
+    )
+  }
+
+  it('accepts a valid REGISTRATION_MODE alone', async () => {
+    const findings = await runChecks(rootContext({ REGISTRATION_MODE: 'closed' }), ['coherence'])
+
+    expect(registrationFindings(findings)).toEqual([])
+  })
+
+  it('fails an unknown REGISTRATION_MODE', async () => {
+    const findings = await runChecks(rootContext({ REGISTRATION_MODE: 'disabled' }), ['coherence'])
+
+    expect(registrationFindings(findings)).toEqual([
+      expect.objectContaining({
+        status: 'fail',
+        message: expect.stringContaining('REGISTRATION_MODE="disabled"'),
+      }),
+    ])
+  })
+
+  it('points deprecated variables at the equivalent mode', async () => {
+    const findings = await runChecks(
+      rootContext({ DISABLE_REGISTRATION: 'true', EMAIL_PASSWORD_SIGNUP_ENABLED: 'false' }),
+      ['coherence']
+    )
+
+    expect(registrationFindings(findings)).toEqual([
+      expect.objectContaining({
+        status: 'warn',
+        fix: 'set REGISTRATION_MODE=closed-no-email and remove DISABLE_REGISTRATION, EMAIL_PASSWORD_SIGNUP_ENABLED',
+      }),
+    ])
+  })
+
+  it('never advises a mode less restrictive than the one in effect', async () => {
+    const findings = await runChecks(
+      rootContext({ REGISTRATION_MODE: 'closed', DISABLE_EMAIL_SIGNUP: 'false' }),
+      ['coherence']
+    )
+
+    expect(registrationFindings(findings)).toEqual([
+      expect.objectContaining({
+        status: 'warn',
+        fix: 'set REGISTRATION_MODE=closed and remove DISABLE_EMAIL_SIGNUP',
+      }),
+    ])
+  })
+
+  it('no longer requires the retired browser twin of EMAIL_PASSWORD_SIGNUP_ENABLED', async () => {
+    const findings = await runChecks(rootContext({ EMAIL_PASSWORD_SIGNUP_ENABLED: 'true' }), [
+      'coherence',
+    ])
+
+    expect(findings.filter((finding) => finding.status === 'fail')).toEqual([])
+  })
+
+  it('maps a leftover browser twin like the server variable', async () => {
+    const findings = await runChecks(
+      rootContext({ NEXT_PUBLIC_EMAIL_PASSWORD_SIGNUP_ENABLED: 'false' }),
+      ['coherence']
+    )
+
+    expect(registrationFindings(findings)).toEqual([
+      expect.objectContaining({
+        status: 'warn',
+        fix: 'set REGISTRATION_MODE=no-email and remove NEXT_PUBLIC_EMAIL_PASSWORD_SIGNUP_ENABLED',
+      }),
+    ])
+  })
+
+  it('reports when deprecated variables tighten REGISTRATION_MODE', async () => {
+    const findings = await runChecks(
+      rootContext({ REGISTRATION_MODE: 'open', DISABLE_REGISTRATION: 'true' }),
+      ['coherence']
+    )
+
+    expect(registrationFindings(findings)).toContainEqual(
+      expect.objectContaining({
+        status: 'warn',
+        message: expect.stringContaining('REGISTRATION_MODE=open resolves to closed'),
+      })
+    )
+  })
+})
+
+describe('doctor live checks', () => {
+  beforeEach(() => rmSync(fakeRoot, { recursive: true, force: true }))
+
+  it('leaves the missing env file as the only report instead of failing Redis', async () => {
+    const findings = await runChecks(loadCheckContext(true), ['live'])
+
+    const redis = findings.filter((finding) => finding.message.startsWith('redis'))
+    expect(redis).toEqual([{ group: 'live', status: 'skip', message: 'redis: no env file yet' }])
+  })
+})
+
+describe('doctor --fix on env files', () => {
+  const files = {
+    sim: path.join(fakeRoot, 'apps/sim/.env'),
+    realtime: path.join(fakeRoot, 'apps/realtime/.env'),
+    db: path.join(fakeRoot, 'packages/db/.env'),
+  }
+  const referencingDsn = `postgresql://\${DB_USER}@localhost/sim`
+
+  function writeFiles(contents: Record<keyof typeof files, string>) {
+    for (const [target, content] of Object.entries(contents)) {
+      const file = files[target as keyof typeof files]
+      mkdirSync(path.dirname(file), { recursive: true })
+      writeFileSync(file, content)
+    }
+  }
+
+  async function fixConsistency() {
+    const findings = await runChecks(loadCheckContext(false), ['consistency'])
+    for (const finding of findings) finding.autofix?.()
+    return findings.find((finding) => finding.message.startsWith('DATABASE_URL differs'))
+  }
+
+  beforeEach(() => rmSync(fakeRoot, { recursive: true, force: true }))
+  afterAll(() => rmSync(fakeRoot, { recursive: true, force: true }))
+
+  it.each([
+    ['a different URL', 'DATABASE_URL=postgresql://other@localhost/sim\n'],
+    [
+      'the reference escaped into a literal',
+      `DATABASE_URL="postgresql://\\\${DB_USER}@localhost/sim"\n`,
+    ],
+  ])('reports a $VAR DATABASE_URL against %s and leaves it for a hand copy', async (_, dbFile) => {
+    writeFiles({
+      sim: `DB_USER=alice\nDATABASE_URL=${referencingDsn}\n`,
+      realtime: '',
+      db: dbFile,
+    })
+
+    const finding = await fixConsistency()
+
+    expect(finding).toMatchObject({ status: 'fail', autofix: undefined })
+    expect(readFileSync(files.db, 'utf8')).toBe(dbFile)
+  })
+
+  it.each([
+    ['missing', 'DATABASE_URL=postgresql://localhost/sim\n'],
+    ['a placeholder', 'BETTER_AUTH_SECRET=your_auth_secret_here\n'],
+  ])(
+    'never generates a shared secret it cannot copy when realtime has it %s',
+    async (_, realtime) => {
+      const secret = `BETTER_AUTH_SECRET=\${AUTH_SECRET_BASE}0123456789abcdef0123456789abcdef`
+      writeFiles({ sim: `${secret}\n`, realtime, db: '' })
+
+      for (const finding of await runChecks(loadCheckContext(false), ['schema']))
+        finding.autofix?.()
+
+      const after = parseEnv(readFileSync(files.realtime, 'utf8')).get('BETTER_AUTH_SECRET')
+      expect(after).toBe(parseEnv(realtime).get('BETTER_AUTH_SECRET'))
+    }
+  )
+
+  it('reports a value it cannot write instead of aborting the other fixes', async () => {
+    const unwritable = 'DATABASE_URL="postgresql://u:p\\$x\\y@localhost/sim"\n'
+    const dbFile = 'DATABASE_URL=postgresql://other@localhost/sim\n'
+    writeFiles({ sim: unwritable, realtime: '', db: dbFile })
+
+    const finding = await fixConsistency()
+
+    expect(finding).toMatchObject({ status: 'fail', autofix: undefined })
+    expect(readFileSync(files.db, 'utf8')).toBe(dbFile)
+  })
+
+  it('accepts a $VAR DATABASE_URL written the same way in both files', async () => {
+    const line = `DATABASE_URL=${referencingDsn}\n`
+    writeFiles({ sim: `DB_USER=alice\n${line}`, realtime: '', db: line })
+
+    expect(await fixConsistency()).toBeUndefined()
+  })
+})

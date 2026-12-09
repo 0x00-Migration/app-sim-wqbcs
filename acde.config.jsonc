@@ -1,27 +1,30 @@
 {
   "$schema": "./acde.config.schema.json",
-  // A window app: a plain web page (index.html), with an optional backend in server.ts. System features come from
-  // acde:* modules (import { fs } from 'acde:fs'), granted by capabilities. For editor types write
-  // /// <reference types="@acde/api/app" /> (the app modules; shell modules are only for desktops and their own apps).
+  // Sim Studio（上游 simstudioai/sim v0.9.76）迁移到 Dopame OS 的应用入口配置。
+  // 应用由 Next.js 服务端渲染，页面入口固定为 "/"（manifest 里会变成 /app/sim/）。
   "type": "app",
-  "id": "my-app",
-  "label": "My App",
-  // icon: a freedesktop icon name (application-x-executable, accessories-calculator …) or an .svg / .png in the project (like "icon.svg"),
-  // copied into the package at build time.
-  "icon": "application-x-executable",
-  "entry": "index.html",
-  // capabilities: the system features the app uses. "fs": true gives the app's private folder and the folders the user
-  // picks for it; name public places in fs.roots, and declaring one is what gives the app access to it:
-  // "fs": { "roots": ["documents"] }
-  // (desktop, documents, downloads, music, pictures, videos).
-  "capabilities": {},
-  // optional: capabilities the app can run without; they are not imported statically but taken with
-  // await import('acde:<name>'), which rejects where the platform lacks them.
+  "id": "sim",
+  "label": "Sim Studio",
+  "icon": "app",
+  "entry": "/",
+  // 上游就是 Next.js 16，交给 acdev 跑它自己的 next build（standalone 输出即后端）。
+  "framework": "next",
+  // 后端要同时承载 PostgreSQL + Redis + 实时服务，按平台文档最少要到 1024（内存盒 4 GiB）。
+  "heapMb": 1024,
+  "capabilities": {
+    // 只在应用私有目录里放数据：数据库、上传文件都在 $ACDE_APP_DATA 下。
+    "fs": true
+  },
   "optional": [],
-  // services: desktop services the app uses (import 'acde:<name>'); not the name of a system module.
   "services": [],
-  // requests: the private requests the app accepts (another app calls open('my-app', { kind: '<name>' }));
-  // schemes: the URL schemes whose links it opens (lower case, without the colon).
   "requests": [],
-  "schemes": []
+  "schemes": [],
+  "backend": {
+    // 随包发布的运行时（PostgreSQL / Redis / node22 / 迁移脚本）由 acdev build 复制到后端目录。
+    "files": [
+      "vendor",
+      "packages/db/migrations",
+      "lib/execution/isolated-vm-worker.cjs"
+    ]
+  }
 }

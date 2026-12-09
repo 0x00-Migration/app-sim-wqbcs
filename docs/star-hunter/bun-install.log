@@ -1,0 +1,67 @@
+bun install v1.4.5 (a7733435c)
+Resolving dependencies
+Resolved, downloaded and extracted [7]
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/app
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/audit
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/auth
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/auth-ui
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/browser-extension-protocol
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/browser-protocol
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/db
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/deployment-config
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/desktop
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/desktop-bridge
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/emcn
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/extension
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/logger
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/pii
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/platform-authz
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/realtime
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/realtime-protocol
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/runtime-secrets
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/sandbox-agent
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/sandbox-agent-protocol
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/security
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/table-cells
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/terminal-protocol
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/testing
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/tsconfig
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/utils
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/workflow-code
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/workflow-persistence
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/workflow-renderer
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/workflow-sdk
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/workflow-types
+ENOENT: failed linking dependency/workspace to node_modules for package @sim/workspace-code
+ENOENT: failed linking dependency/workspace to node_modules for package docs
+ENOENT: failed linking dependency/workspace to node_modules for package sim
+ENOENT: failed linking dependency/workspace to node_modules for package sim-setup
+warn: skipping @lydell/node-pty-darwin-arm64@1.2.0-beta.12: unsupported platform (wants os "darwin", cpu "arm64")
+
+warn: skipping @lydell/node-pty-darwin-x64@1.2.0-beta.12: unsupported platform (wants os "darwin")
+
+$ bun husky
+
++ @babel/parser@7.29.9
++ @biomejs/biome@2.0.6
++ @octokit/rest@22.0.1
++ @typescript/native@7.0.2
++ @typescript/typescript6@6.0.2
++ ajv@8.20.0
++ commander@15.1.0
++ concurrently@10.0.6
++ glob@14.0.6
++ husky@9.1.7
++ knip@6.44.1
++ lint-staged@16.4.0
++ pdf-lib@1.17.1
++ remark-gfm@4.0.1
++ remark-parse@11.0.0
++ turbo@2.11.10
++ unified@11.0.5
++ unist-util-visit@5.2.0
++ vitest@5.1.0
++ zod@4.3.6
+
+1935 packages installed [608.27s]
+Failed to install 35 packages
