@@ -54,6 +54,12 @@ notes for anyone starting the package themselves:
   to expect, and how each check maps to a screenshot. `01-fine-checklist.md` is
   the same four checks written against the review criteria, and `03-qa-record.md`
   is the session log with the numbers quoted above.
+- About the CI: the template's `check.yml` failed on every run at
+  `actions/checkout`, 18 s in, before the repository was fetched — `bun install`,
+  `acdev check` and `acdev build` were `skipped` each time. `06-ci.md` records that
+  finding, the two edits made to the workflow (a checkout version that bootstraps,
+  and a timeout that fits a ~25 min cold build), and the equivalent local runs of
+  `acdev check` and `acdev build` that do pass.
 
 ## What to check
 
