@@ -26,7 +26,7 @@
 1. Next 把运行时缓存写在 `<backend>/.next/cache`，那是程序目录，`acdev dev` 把它当源码 watch。`lib/dopame/next-cache.ts` 在 boot 时把这个目录换成指向 `ACDE_APP_DATA/next-cache` 的符号链接，程序目录不再被写。
 2. 第二层更隐蔽，也是最容易在自测里踩到的：**测试脚本把 `acdev dev` 的 stdout 重定向到它自己工作目录里的一个文件**。日志每 5 秒写一行，被 watch 当成源码变化，于是 "rebuilt → reload → 又写日志" 循环。定位方法是比对 40 秒窗口内包目录的文件快照（无变化）与日志里持续出现的 `run loop woke N time(s) on N event notice(s)`（有变化），两者矛盾即指向 cwd 自身。把 cwd 与日志文件移出被 watch 的目录后 `stopped` 计数归零，4 分钟观察窗保持 0。
 
-也就是说：第 1 层是产品问题（已修，写进代码）；第 2 层是验证方法问题（写进文档与 README，提醒评审不要这样起）。两层都处理掉之后，全新安装可以长时间稳定运行。
+也就是说：第 1 层是产品问题（已修，写进代码）；第 2 层是验证方法问题（写进文档与 README，提醒评审不要这样起）。两层都处理掉之后，全新安装可以长时间稳定运行：按正确方式起的那个会话连续跑了 1 小时以上，`[sim#backend] stopped` 计数 **0**、`rebuilt` 计数 **0**、后端日志 `"level":"ERROR"` 计数 **0**。
 
 ---
 
