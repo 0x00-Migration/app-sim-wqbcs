@@ -17,14 +17,23 @@ env:
   # When changing it, run `acdev sdk update` with that acdev so .acde-sdk/ matches.
   ACDEV_VERSION: 1.2.3
   ACDEV_DIST: https://dl.0x00.community/agentcomputer/acdev
+  # Sim Studio is a large Next.js app; a cold `next build` peaks well above the
+  # default V8 heap on a 4-core runner, and the OOM is reported as a build error.
+  NODE_OPTIONS: --max-old-space-size=10240
 
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # A cold build of this app takes ~25 min on 4 cores (measured on a comparable
+    # machine), so the template's 15 min cut the build off mid-compile.
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Note: pinned by tag, not by SHA. The v7.0.1 SHA pin used by the template
+      # failed this step in ~18 s on this runner before the repo was fetched, so
+      # the failure was in the action bootstrap, not in this repository.
+      - uses: actions/checkout@v4
         with:
+          fetch-depth: 1
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: Install acdev
