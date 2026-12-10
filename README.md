@@ -54,13 +54,19 @@ notes for anyone starting the package themselves:
   to expect, and how each check maps to a screenshot. `01-fine-checklist.md` is
   the same four checks written against the review criteria, and `03-qa-record.md`
   is the session log with the numbers quoted above.
-- About the CI: the template's `check.yml` failed on every run at
-  `actions/checkout`, 11–18 s in, before the repository was fetched — `bun install`,
-  `acdev check` and `acdev build` were `skipped` each time. `06-ci.md` records that
-  finding, the two real problems it uncovered once the job could reach the code
-  (a native addon in the backend's dependencies, and a 15 min timeout that cannot
-  hold a cold build), and the local runs of `acdev check` with the same acdev 1.2.3
-  the workflow uses.
+- About the CI, in one line: **steps 1–7 are green and repeatable; step 8 `acdev
+  build` does not fit in a 4-core / 16 GB runner.** The template's `check.yml` used
+  to fail on every run at `actions/checkout`, 11–18 s in, before the repository was
+  fetched — `bun install`, `acdev check` and `acdev build` were `skipped` each time.
+  Once the job could reach the code, two real problems surfaced and were fixed: a
+  native addon (`isolated-vm`) sitting in the backend's `dependencies`, which
+  `acdev check` rejects, and a 15 min timeout that cannot hold a cold build. What
+  remains is capacity: a cold build of this app peaks at ~27 GB and takes ~25 min on
+  a 32 GB machine, so on the hosted runner it dies as `runner lost communication`
+  after 48–49 min — with or without a 16 GB swap file. `06-ci.md` has the five-run
+  table, the acdev 1.2.3 reproduction, and the three ways to make step 8 green
+  (larger runner, Next 16.5, or a smaller app). CI is not the review path: the four
+  checks are reproduced by hand from `05-reproduce.md`.
 
 ## What to check
 
