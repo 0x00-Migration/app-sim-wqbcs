@@ -10,7 +10,10 @@ permissions:
 
 concurrency:
   group: check-${{ github.ref }}
-  cancel-in-progress: true
+  # A cold build takes most of half an hour; cancelling it whenever the branch
+  # moves throws that work away and reports it as "The operation was canceled."
+  # Queue instead, and let the newest run be the one that counts.
+  cancel-in-progress: false
 
 env:
   # Star Hunter uses acdev 1.2.3: the app backend (server.ts) runs on Bun.
@@ -56,7 +59,23 @@ jobs:
             done < /tmp/acdev-check.log
           fi
           exit "$rc"
-      - run: acdev build
+      - name: acdev build
+        env:
+          # Drop the browser source maps and cap the V8 heap: the build peaks at
+          # ~27 GB with both on, which is more than this runner has, and the
+          # OOM kill surfaces as "The operation was canceled."
+          NEXT_BUILD_SKIP_SOURCE_MAPS: "1"
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: |
+          set +e
+          acdev build 2>&1 | tee /tmp/acdev-build.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::$line"
+            done < /tmp/acdev-build.log
+          fi
+          exit "$rc"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ github.sha }}
