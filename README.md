@@ -17,6 +17,10 @@ Everything the app needs runs out of the box, offline, on `linux-x64`:
 
 No system PostgreSQL, no system Node, no Docker, no network access at runtime.
 
+Reviewing it? `docs/verification/05-reproduce.md` is the short path: how to start
+the package, what to click for each of the four checks, and the timings and
+screenshots that back them.
+
 ## Install and first run
 
 1. Install the package through Dopame OS. The first launch unpacks the vendored
@@ -153,10 +157,15 @@ copying `vendor/`, `realtime/dist`, `packages/db/migrations` and
 `lib/execution/isolated-vm-worker.cjs` next to it — see `acde.config.jsonc`.
 
 Build machine notes: the full build peaks around 27 GB of RSS in Turbopack, so it
-needs a machine with at least 32 GB or a raised `--max-old-space-size`. The
-vendored PostgreSQL and Redis are compiled against glibc 2.31 (Debian 11) so they
-run on older review images; their binaries carry an `$ORIGIN`-relative rpath and
-are position-independent of the install prefix.
+needs a machine with at least 32 GB or a raised `--max-old-space-size` — on a
+32 GB box set `NODE_OPTIONS=--max-old-space-size=24576` and keep a few GB of swap,
+or build with `acdev build` on a bigger machine and copy `.acde/` over. Timings on
+a 64 GB linux-x64 machine: 27 minutes to compile, 9 minutes to write the Turbopack
+cache, 4 minutes to compact it, then 14 minutes to install the package (the second
+build hits the cache).
+The vendored PostgreSQL and Redis are compiled against glibc 2.31 (Debian 11) so
+they run on older review images; their binaries carry an `$ORIGIN`-relative rpath
+and are position-independent of the install prefix.
 
 ## Layout
 
