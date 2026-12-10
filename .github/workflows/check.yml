@@ -2,6 +2,11 @@ name: Check and build
 
 on:
   push:
+    # The build step is expensive and cannot finish on this runner anyway (see
+    # docs/verification/06-ci.md), so do not spend a run on a docs-only push.
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
   pull_request:
   workflow_dispatch:
 
