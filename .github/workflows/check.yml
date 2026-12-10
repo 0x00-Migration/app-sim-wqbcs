@@ -28,13 +28,16 @@ jobs:
     # machine), so the template's 15 min cut the build off mid-compile.
     timeout-minutes: 60
     steps:
-      # Note: pinned by tag, not by SHA. The v7.0.1 SHA pin used by the template
-      # failed this step in ~18 s on this runner before the repo was fetched, so
-      # the failure was in the action bootstrap, not in this repository.
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-          persist-credentials: false
+      # actions/checkout never bootstraps on this runner: it fails in ~11 s,
+      # before `git fetch` runs, with every later step skipped (17 runs, both
+      # the template's v7.0.1 SHA pin and the v4 tag). Fetch the same commit by
+      # hand so the job can actually reach the code.
+      - name: Fetch the repository
+        run: |
+          git init -q .
+          git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
+          git fetch -q --depth 1 origin "${{ github.sha }}"
+          git -c advice.detachedHead=false checkout -q FETCH_HEAD
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: Install acdev
         run: |
