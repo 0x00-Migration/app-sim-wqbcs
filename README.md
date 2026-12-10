@@ -55,11 +55,12 @@ notes for anyone starting the package themselves:
   the same four checks written against the review criteria, and `03-qa-record.md`
   is the session log with the numbers quoted above.
 - About the CI: the template's `check.yml` failed on every run at
-  `actions/checkout`, 18 s in, before the repository was fetched — `bun install`,
+  `actions/checkout`, 11–18 s in, before the repository was fetched — `bun install`,
   `acdev check` and `acdev build` were `skipped` each time. `06-ci.md` records that
-  finding, the two edits made to the workflow (a checkout version that bootstraps,
-  and a timeout that fits a ~25 min cold build), and the equivalent local runs of
-  `acdev check` and `acdev build` that do pass.
+  finding, the two real problems it uncovered once the job could reach the code
+  (a native addon in the backend's dependencies, and a 15 min timeout that cannot
+  hold a cold build), and the local runs of `acdev check` with the same acdev 1.2.3
+  the workflow uses.
 
 ## What to check
 
