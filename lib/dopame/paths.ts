@@ -73,13 +73,25 @@ export function vendorDir(moduleDir: string): string {
   // The bundled backend keeps `vendor/` at its root, but the instrumentation
   // hook that calls this may itself live several directories deep (Next copies
   // it into `.next/server/...` under standalone), so walk upwards.
-  let dir = moduleDir
+  return findUpwards(moduleDir, 'vendor') ?? join(moduleDir, '..', 'vendor')
+}
+
+/**
+ * Walk from `start` towards the filesystem root looking for `name`.
+ *
+ * The backend bundle lives several directories below the packaged root once Next
+ * has copied it into `.next/server/...`, so anything that ships in
+ * `backend.files` has to be found by walking up rather than by a fixed `../..`
+ * that only holds for one layout.
+ */
+export function findUpwards(start: string, ...name: string[]): string | null {
+  let dir = start
   for (let i = 0; i < 8; i++) {
-    const candidate = join(dir, 'vendor')
+    const candidate = join(dir, ...name)
     if (existsSync(candidate)) return candidate
     const parent = resolve(dir, '..')
     if (parent === dir) break
     dir = parent
   }
-  return join(moduleDir, '..', 'vendor')
+  return null
 }

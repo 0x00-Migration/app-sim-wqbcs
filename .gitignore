@@ -23,6 +23,24 @@ bun-debug.log*
 **/standalone/
 sim-standalone.tar.gz
 
+# The two bundles below are build outputs, but they are also the only copies of
+# code the packaged app runs (the collaboration relay is spawned as its own
+# process, and the CLI runtime is bootstrapped by the executor). A Dopame build
+# machine is not guaranteed to have the toolchain that produces them, so they are
+# committed deliberately: `bun run build:realtime` and `bun run build:cli-runtime`
+# regenerate them.
+!/realtime/dist/
+!/realtime/dist/index.js
+!/packages/sim-cli/dist/
+!/packages/sim-cli/dist/runtime.js
+
+# The runtime tarballs in `vendor/` are shipped, so they are not ignored: the
+# backend unpacks them into the app's data directory on first boot. Upstream
+# ignored `/vendor/*.tar.gz` when that folder held build fixtures; here it holds
+# three things the packaged app cannot run without.
+!/vendor/
+!/vendor/*.tar.gz
+
 # misc
 .DS_Store
 *.pem
@@ -32,8 +50,11 @@ sim-standalone.tar.gz
 *.env
 .env.local
 .env.development
+.env.development.local
 .env.test
-.env.production
+# The production file is committed on purpose: it holds only the fixed Dopame
+# origin that has to be compiled into the client bundle (see its own header).
+!.env.production
 
 # vercel
 .vercel
@@ -49,4 +70,3 @@ next-env.d.ts
 # dopame build
 /.devdata/
 /.acde/
-/vendor/*.tar.gz

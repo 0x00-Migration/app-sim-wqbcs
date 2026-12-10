@@ -119,6 +119,35 @@ const nextConfig: NextConfig = {
       './dist/xlsx-worker.mjs',
       './node_modules/ws/**/*',
       './packages/sim-cli/dist/runtime.js',
+      /**
+       * Dopame additions. `acdev build` copies `backend.files` only for backends
+       * it bundles itself; for a Next.js project it takes `.next/standalone`
+       * verbatim, so everything the backend reads at run time has to be in the
+       * trace instead. Kept relative to the project root, which is where these
+       * live after the monorepo was flattened.
+       */
+      // The runtimes the backend unpacks on first boot (PostgreSQL, Node.js, Redis).
+      './vendor/**/*',
+      // The collaboration relay, started as a child process by the bootstrap.
+      './realtime/dist/**/*',
+      // Drizzle migrations, applied on first boot.
+      './packages/db/migrations/**/*',
+      // The sandbox worker: spawned as `node isolated-vm-worker.cjs`, so nothing
+      // imports it and the tracer cannot see it.
+      './lib/execution/isolated-vm-worker.cjs',
+      /**
+       * The Yjs stack. `yjs` is loaded as an external module, and its own
+       * `import * as lib0 from 'lib0'` resolves to the package root, which the
+       * tracer never sees because only the sub-path imports inside yjs are
+       * static. The result is an incomplete `lib0` (source files present, root
+       * entry and `dist/` missing) and the backend dies at boot with
+       * "Cannot find package 'lib0'". Upstream copies this stack by hand in
+       * `docker/app.Dockerfile`; with the monorepo flattened the globs reach it.
+       */
+      './node_modules/yjs/**/*',
+      './node_modules/lib0/**/*',
+      './node_modules/y-protocols/**/*',
+      './node_modules/isomorphic.js/**/*',
     ],
   },
   experimental: {
@@ -153,7 +182,7 @@ const nextConfig: NextConfig = {
      * Off, explicitly: Next enables it by default, and a CI build compiles code its cache has
      * never seen, so it only pays for writing the cache back (15-37s) on a disk that is discarded.
      */
-    turbopackFileSystemCacheForBuild: false,
+    turbopackFileSystemCacheForBuild: true,
     /**
      * TypeScript 7 ships no JavaScript compiler API until 7.1, so Next's default
      * checker cannot load it — this shells out to the project-local `tsc` instead.

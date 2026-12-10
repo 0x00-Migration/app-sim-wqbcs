@@ -5,12 +5,16 @@
   "type": "app",
   "id": "sim",
   "label": "Sim Studio",
-  "icon": "app",
+  // 用 freedesktop 图标名；旧的 "app" 别名在这个版本才算数，acdev build 会告警。
+  "icon": "application-x-executable",
   "entry": "/",
   // 上游就是 Next.js 16，交给 acdev 跑它自己的 next build（standalone 输出即后端）。
   "framework": "next",
   // 后端要同时承载 PostgreSQL + Redis + 实时服务，按平台文档最少要到 1024（内存盒 4 GiB）。
   "heapMb": 1024,
+  // 画布是双人协作场景，允许同一用户开第二个窗口对照编辑。
+  "multiple": true,
+  "size": [1280, 820],
   "capabilities": {
     // 只在应用私有目录里放数据：数据库、上传文件都在 $ACDE_APP_DATA 下。
     "fs": true
@@ -20,10 +24,16 @@
   "requests": [],
   "schemes": [],
   "backend": {
-    // 随包发布的运行时（PostgreSQL / Redis / node22 / 迁移脚本）由 acdev build 复制到后端目录。
+    // 注意：`acdev build` 只对它自己打包的非框架后端应用 `files`；Next.js 项目是
+    // 直接把 `.next/standalone` 当后端，所以这里列出的路径必须同时出现在
+    // next.config.ts 的 `outputFileTracingIncludes` 里才会真的进包（已如此配置）。
+    // 保留这份清单是为了让"后端在运行时需要哪些仓库内文件"一眼可见。
     "files": [
       "vendor",
+      "realtime/dist",
       "packages/db/migrations",
+      "packages/sim-cli/dist",
+      "dist/xlsx-worker.mjs",
       "lib/execution/isolated-vm-worker.cjs"
     ]
   }

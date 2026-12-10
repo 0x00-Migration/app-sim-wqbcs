@@ -16,8 +16,8 @@
       "@/tools/*": ["./tools/*"],
       "@/serializer": ["./serializer"],
       "@/serializer/*": ["./serializer/*"],
-      "@sim/db": ["../../packages/db"],
-      "@sim/db/*": ["../../packages/db/*"],
+      "@sim/db": ["./packages/db"],
+      "@sim/db/*": ["./packages/db/*"],
       "@/executor": ["./executor"],
       "@/executor/*": ["./executor/*"]
     }
@@ -25,9 +25,8 @@
   "include": [
     "**/*.ts",
     "**/*.tsx",
-    "../next-env.d.ts",
-    "telemetry.config.js",
-    "trigger.config.ts"
+    "./next-env.d.ts",
+    "telemetry.config.js"
   ],
   "exclude": [
     "node_modules",
@@ -35,6 +34,24 @@
     "**/*.test.ts",
     "**/*.test.tsx",
     "vitest.config.ts",
-    "vitest.setup.ts"
+    "vitest.setup.ts",
+    "**/*.integration.ts",
+    "**/__integration__/**",
+    "**/__fixtures__/**",
+    "packages/*/vitest.config.ts",
+    "packages/*/vitest.setup.ts",
+    "packages/*/test/**",
+    "packages/*/cookbook/**",
+    "packages/*/scripts/**",
+    // `realtime/` is a separate process with its own tsconfig and `@/*` alias;
+    // the app's alias would resolve those imports against the app root.
+    "realtime/**",
+    // Top-level repository tooling from the monorepo (Bun-only APIs, and paths
+    // like `../apps/sim/…` that the flattened layout no longer has). It never
+    // ships: nothing in `app/` or `lib/` imports it.
+    "scripts/**",
+    // Trigger.dev deployment config for the upstream monorepo; a Dopame build
+    // does not deploy to Trigger.dev.
+    "trigger.config.ts"
   ]
 }

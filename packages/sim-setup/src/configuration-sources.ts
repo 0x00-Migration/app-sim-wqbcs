@@ -226,7 +226,10 @@ function loadDevelopmentEnvironment(
   let loadFailed = false
   try {
     restoreProcessEnvironment(configuredEnvironment)
-    process.env.NODE_ENV = 'development'
+    // `@types/node` in this tree marks `NODE_ENV` readonly on `ProcessEnv`; the
+    // value still has to be forced before `loadEnvConfig` decides which files to
+    // read, so the write goes through the index signature.
+    ;(process.env as Record<string, string | undefined>).NODE_ENV = 'development'
     const result = loadEnvConfig(
       appDirectory,
       true,

@@ -243,6 +243,18 @@ const additionalTrustedOrigins = parseOriginList(env.TRUSTED_ORIGINS, (value) =>
 )
 
 /**
+ * Origins the Dopame runtime itself can present.
+ *
+ * On Dopame the page is served from `http://acde.local`, but the host forwards
+ * requests to the backend's loopback port and presents them as `localhost`.
+ * Better Auth compares the request `Origin` against `trustedOrigins` and rejects
+ * auth POSTs with `Invalid origin: http://localhost` — a sign-up would fail
+ * before it reached the database. The port is assigned per app instance, so the
+ * wildcard entries matter as much as the bare host.
+ */
+const RUNTIME_TRUSTED_ORIGINS = ['http://localhost', 'http://localhost:*', 'http://127.0.0.1:*']
+
+/**
  * Extra provider IDs appended to `trustedProviders`, from `SSO_PROVIDER_ID` and
  * `SSO_TRUSTED_PROVIDER_IDS`. Empty when SSO is disabled.
  *
@@ -346,6 +358,7 @@ export const auth = betterAuth({
   trustedOrigins: [
     getBaseUrl(),
     ...(env.NEXT_PUBLIC_SOCKET_URL ? [env.NEXT_PUBLIC_SOCKET_URL] : []),
+    ...RUNTIME_TRUSTED_ORIGINS,
     ...additionalTrustedOrigins,
   ].filter(Boolean),
   database: (options: BetterAuthOptions) => createSimAuthAdapter(options),

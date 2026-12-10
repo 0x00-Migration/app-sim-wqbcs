@@ -18,8 +18,13 @@ const logger = createLogger('UploadsSetup')
 // project (including next.config.ts) into every route graph that reaches this module.
 // Two routes doing so emit the swept config into same-named server chunks — when their
 // contents diverge, the build dies with "Two or more assets … same output path".
-const PROJECT_ROOT = path.resolve(/*turbopackIgnore: true*/ process.cwd())
-export const UPLOAD_DIR_SERVER = join(/*turbopackIgnore: true*/ PROJECT_ROOT, 'uploads')
+//
+// Dopame build: the program directory is read-only and Next points the working
+// directory at it, so `uploads/` next to the code cannot be created. The app's
+// private data directory is where mutable state belongs, and it survives
+// restarts, which is what uploaded files need.
+const UPLOAD_ROOT = process.env.ACDE_APP_DATA || path.resolve(/*turbopackIgnore: true*/ process.cwd())
+export const UPLOAD_DIR_SERVER = join(/*turbopackIgnore: true*/ UPLOAD_ROOT, 'uploads')
 
 /**
  * Server-only function to ensure uploads directory exists

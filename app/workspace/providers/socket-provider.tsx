@@ -57,6 +57,21 @@ import { useWorkflowRegistry as useWorkflowRegistryStore } from '@/stores/workfl
 
 const logger = createLogger('SocketContext')
 
+/**
+ * Socket.IO transports, in the order the client tries them.
+ *
+ * Upstream defaults to a websocket-first handshake, which needs the server to
+ * accept an HTTP `Upgrade`. On Dopame the page is served by the platform's
+ * reverse proxy and the app reaches the relay through a Next route handler, and
+ * neither can upgrade a connection — so websocket-first spends its whole
+ * handshake timeout failing before falling back to polling. Forcing polling
+ * first makes the first attempt succeed; the transport is a full Socket.IO
+ * transport either way, so events, rooms and acks behave the same.
+ */
+const SOCKET_TRANSPORTS = process.env.NEXT_PUBLIC_REALTIME_TRANSPORTS
+  ? (process.env.NEXT_PUBLIC_REALTIME_TRANSPORTS.split(',') as Array<'websocket' | 'polling'>)
+  : (['websocket', 'polling'] as Array<'websocket' | 'polling'>)
+
 const TAB_SESSION_ID_KEY = 'sim_tab_session_id'
 
 /**
@@ -465,7 +480,7 @@ export function SocketProvider({ children, user }: SocketProviderProps) {
         let authAttemptGeneration = 0
 
         const socketInstance = io(socketUrl, {
-          transports: ['websocket', 'polling'],
+          transports: SOCKET_TRANSPORTS,
           withCredentials: true,
           reconnectionAttempts: Number.POSITIVE_INFINITY,
           reconnectionDelay: 1000,

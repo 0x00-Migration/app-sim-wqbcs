@@ -1,0 +1,35 @@
+Resolving dependencies
+Resolved, downloaded and extracted [158]
+Saved lockfile
+The module 'react' was not found. Next.js requires that you include it in 'dependencies' of your 'package.json'. To add it, run 'npm install react'
+The module 'react-dom' was not found. Next.js requires that you include it in 'dependencies' of your 'package.json'. To add it, run 'npm install react-dom'
+▲ Next.js 16.5.1 (Turbopack)
+⨯ Failed to load next.config.ts, see more info here https://nextjs.org/docs/messages/next-config-error
+
+> Build error occurred
+Error: Cannot find module '@sim/deployment-config/integration-docs'
+Require stack:
+- D:\xinjian\contributions\app-sim-wqbcs\next.config.compiled.js
+- C:\Users\gwc\AppData\Local\Temp\bunx-3543614315-next@latest\node_modules\next\dist\build\next-config-ts\transpile-config.js
+- C:\Users\gwc\AppData\Local\Temp\bunx-3543614315-next@latest\node_modules\next\dist\server\config.js
+- C:\Users\gwc\AppData\Local\Temp\bunx-3543614315-next@latest\node_modules\next\dist\cli\next-test.js
+- C:\Users\gwc\AppData\Local\Temp\bunx-3543614315-next@latest\node_modules\next\dist\bin\next
+    at Function.<anonymous> (node:internal/modules/cjs/loader:1430:15)
+    at C:\Users\gwc\AppData\Local\Temp\bunx-3543614315-next@latest\node_modules\next\dist\server\require-hook.js:68:36
+    at defaultResolveImpl (node:internal/modules/cjs/loader:1040:19)
+    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1045:22)
+    at Function._load (node:internal/modules/cjs/loader:1216:25)
+    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)
+    at Module.<anonymous> (node:internal/modules/cjs/loader:1527:12)
+    at mod.require (C:\Users\gwc\AppData\Local\Temp\bunx-3543614315-next@latest\node_modules\next\dist\server\require-hook.js:79:28)
+    at require (node:internal/modules/helpers:147:16)
+    at Object.<anonymous> (D:\xinjian\contributions\app-sim-wqbcs\next.config.compiled.js:11:26) {
+  code: 'MODULE_NOT_FOUND',
+  requireStack: [
+    'D:\\xinjian\\contributions\\app-sim-wqbcs\\next.config.compiled.js',
+    'C:\\Users\\gwc\\AppData\\Local\\Temp\\bunx-3543614315-next@latest\\node_modules\\next\\dist\\build\\next-config-ts\\transpile-config.js',
+    'C:\\Users\\gwc\\AppData\\Local\\Temp\\bunx-3543614315-next@latest\\node_modules\\next\\dist\\server\\config.js',
+    'C:\\Users\\gwc\\AppData\\Local\\Temp\\bunx-3543614315-next@latest\\node_modules\\next\\dist\\cli\\next-test.js',
+    'C:\\Users\\gwc\\AppData\\Local\\Temp\\bunx-3543614315-next@latest\\node_modules\\next\\dist\\bin\\next'
+  ]
+}
