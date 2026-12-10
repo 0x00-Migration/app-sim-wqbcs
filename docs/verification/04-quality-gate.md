@@ -6,7 +6,7 @@
 |---|---|---|
 | 分层 | `node scripts/check-layering.mjs` | 适配层反过来依赖产品代码；写死某台机器的路径 |
 | 类型 | `bun run type-check`（`tsc --noEmit`） | 类型错误，含 `next build` 不检查的那部分 |
-| 回归 | `bunx vitest run lib/execution/isolated-vm.test.ts` | 沙箱 worker 的环境变量白名单被放宽 |
+| 回归 | `bun run test:dopame`（`vitest run lib/dopame`） | `next-cache.ts` 的幂等性与缓存搬迁被改坏 |
 
 一起跑：`bun run gate`。
 
@@ -21,7 +21,11 @@
 
 **类型**：`next build` 会检查它编译到的文件，但 `scripts/`、部分测试和只在 Node 侧跑的模块不一定被走到。单独跑 `tsc --noEmit` 是全量的。
 
-**回归**：`lib/execution/isolated-vm.test.ts` 里有一个 `ALLOWED_WORKER_ENV_KEYS` 断言。沙箱 worker 的环境变量是白名单机制，多放一个键（比如顺手把 `DATABASE_URL` 透进去）就是安全事故，但功能上完全看不出来。这轮加 `NODE_PATH` 时正是靠这个用例确认只多了这一个键。
+**回归**：`lib/dopame/next-cache.test.ts` 四个用例覆盖缓存重定向的四种真实状态——真目录要搬迁、第二次启动不动、链接指向别处要接管、目录还不存在要直接建。这四种都在临时目录里跑，不需要 Postgres、不需要网络。
+
+顺带修好的是**整个 `bun run test` 跑不起来**：`vitest.config.ts` 从 `../../vitest.shared` 导入共享配置，那是 monorepo 布局的路径，扁平化之后这里没有上两级。把上游那份 `vitest.shared.ts` 放到仓库根、连同 `@sim/db`、`@sim/logger` 两个别名一起改成本地路径之后，`vitest run` 恢复正常。
+
+`lib/execution/isolated-vm.test.ts` 里的 `ALLOWED_WORKER_ENV_KEYS` 断言仍在（沙箱 worker 的环境变量是白名单，多放一个键就是安全事故，功能上却看不出来）；这轮加 `NODE_PATH` 时正是靠它确认只多了这一个键。
 
 ---
 
@@ -33,6 +37,10 @@ Layering gate passed (13 files in lib/dopame/).
 
 $ /root/vendor/node/bin/node ./node_modules/typescript/bin/tsc --noEmit -p tsconfig.json
 （无输出，退出码 0）
+
+$ bunx vitest run lib/dopame/next-cache.test.ts
+✓ lib/dopame/next-cache.test.ts (4 tests) 43ms
+Test Files  1 passed (1) / Tests  4 passed (4)
 ```
 
 `lint`：上游的 `bun run lint:check` 走 Biome，但 monorepo 扁平化后根目录没有 `biome.json`，跑起来会按默认规则扫全仓、报出大量上游既有格式问题。所以门禁里**没有**放 lint——把上游代码重新格式化会毁掉与 `upstream` 的 diff，得不偿失。新写的文件（`lib/dopame/next-cache.ts`、`scripts/check-layering.mjs`、`scripts/vendor-isolated-vm.mjs`）按仓库现有风格手写，缩进、引号、注释密度与相邻文件一致。
@@ -41,5 +49,5 @@ $ /root/vendor/node/bin/node ./node_modules/typescript/bin/tsc --noEmit -p tscon
 
 ## 还没做的
 
-- `lib/dopame/` 目前只有类型和静态约束，没有单元测试。值得补的是 `next-cache.ts` 的幂等性（真目录 → 链接 → 再跑一次不动）和 `isolated-vm.ts` 的版本戳失效逻辑，两者都能在临时目录里跑，不需要 Postgres。
+- `lib/dopame/` 里其余模块（`vendor.ts` 的解包、`isolated-vm.ts` 的版本戳、`services.ts` 的健康检查）还没有单元测试。`next-cache.ts` 先做了，因为它的分支最容易被"顺手简化"改坏。
 - 依赖方向只查了 `lib/dopame/`。`app/api/realtime/`、`proxy.ts` 也是迁移新增的，同样值得纳入扫描，规则是"只能依赖 `lib/dopame/`，不能反向"。

@@ -40,15 +40,18 @@ let resolved: string | null | undefined
  * Make `<backend>/.next/cache` point at the data directory, and return the
  * directory it now lives in. `null` when the swap was not possible or not
  * needed (a plain `next dev` checkout, where the developer owns `.next`).
+ *
+ * `backendDir` is only for tests: a running server has no reason to pass it, and
+ * the module memoises the first answer, so call it without it in production.
  */
-export function relocateNextCache(): string | null {
+export function relocateNextCache(backendDir?: string): string | null {
   if (resolved !== undefined) return resolved
-  resolved = relocate()
+  resolved = relocate(backendDir)
   return resolved
 }
 
-function relocate(): string | null {
-  const cacheDir = nextCacheDir()
+function relocate(backendDir?: string): string | null {
+  const cacheDir = nextCacheDir(backendDir)
   if (!cacheDir) return null
 
   const target = join(dataDir(), 'next-cache')
@@ -81,7 +84,9 @@ function relocate(): string | null {
  * `process.cwd()` is the backend root; the walk upwards covers a layout where
  * that is not true (tests, an unusual launcher).
  */
-function nextCacheDir(): string | null {
+function nextCacheDir(backendDir?: string): string | null {
+  if (backendDir) return join(backendDir, '.next', 'cache')
+
   const fromCwd = join(process.cwd(), '.next')
   if (existsSync(fromCwd)) return join(fromCwd, 'cache')
 

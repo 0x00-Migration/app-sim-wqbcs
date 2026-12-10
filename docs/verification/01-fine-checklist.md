@@ -21,7 +21,12 @@
 
 **评审视角复验**：把 `~/.local/share/acde/apps/sim` 整个删掉，用已经 install 好的包重新跑，包自己建库、跑完 491+37 个迁移、起服务，首屏直接是 `/login`；注册后落到一个已经含 `default-agent` 的工作区。全过程零人工步骤。详见 `03-qa-record.md`。
 
-**这轮修掉的一个真问题**：全新安装跑起来后，后端每约 90 秒自己重启一次（页面闪白、状态重置）。原因是 Next 把运行时缓存写在 `<backend>/.next/cache`，那是程序目录，`acdev dev` 把它当源码 watch。`lib/dopame/next-cache.ts` 在 boot 时把这个目录指到数据目录，重启次数归零。
+**这轮修掉的一个真问题**：全新安装跑起来后，后端每约 90 秒自己重启一次（页面闪白、状态重置）。它有两层原因：
+
+1. Next 把运行时缓存写在 `<backend>/.next/cache`，那是程序目录，`acdev dev` 把它当源码 watch。`lib/dopame/next-cache.ts` 在 boot 时把这个目录换成指向 `ACDE_APP_DATA/next-cache` 的符号链接，程序目录不再被写。
+2. 第二层更隐蔽，也是最容易在自测里踩到的：**测试脚本把 `acdev dev` 的 stdout 重定向到它自己工作目录里的一个文件**。日志每 5 秒写一行，被 watch 当成源码变化，于是 "rebuilt → reload → 又写日志" 循环。定位方法是比对 40 秒窗口内包目录的文件快照（无变化）与日志里持续出现的 `run loop woke N time(s) on N event notice(s)`（有变化），两者矛盾即指向 cwd 自身。把 cwd 与日志文件移出被 watch 的目录后 `stopped` 计数归零，4 分钟观察窗保持 0。
+
+也就是说：第 1 层是产品问题（已修，写进代码）；第 2 层是验证方法问题（写进文档与 README，提醒评审不要这样起）。两层都处理掉之后，全新安装可以长时间稳定运行。
 
 ---
 
@@ -55,6 +60,15 @@
 |---|---|---|---|---|
 | 1 | 6ms | 57ms | 1.38s | 冷态，含 worker 起进程 |
 | 2 | 1ms | 17ms | 40ms | 热态，worker 复用 |
+
+**最新构建产物上的第三轮两遍**（含 `next-cache` 修复与质量门禁，同一画布，中间不改任何东西）：
+
+| 次数 | Start | Agent | Function | 说明 |
+|---|---|---|---|---|
+| 1 | 20ms | 77ms | 2.07s | worker 冷启动 |
+| 2 | 2ms | 37ms | 53ms | worker 复用 |
+
+两遍之后 `acdev stop` 再重新起包，直接打开同一工作流：三块与连线、Agent 消息、Function 代码（`return { total: 5, note: 'hello from function' }`）、**两遍运行的逐块日志与 Output 面板**全部还在（`Start 20ms / Agent 77ms`、`Start 2ms / Agent 37ms`）。证据见 `screenshots/09-fresh-install-run-twice.png` 与 `screenshots/11-fresh-install-after-restart.png`。
 
 两次之后后端日志 `"level":"ERROR"` 计数为 **0**，后端进程重启次数为 **0**。
 

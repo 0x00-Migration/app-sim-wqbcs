@@ -99,5 +99,32 @@ Function 40ms
 - `acdev act <ref> <action>` 不带 app 名；`acdev inspect` 用 `--session <pid>` 不带 app。
 - systemd 起的 dev 会话注册在 `/tmp/acde-dev-0/`，root 交互 shell 有 `XDG_RUNTIME_DIR` 会找不到会话，命令前加 `env -u XDG_RUNTIME_DIR`。
 - 点侧栏 `default-agent` 有时不导航（同一 ref、双击语义），直接 `location.href` 到 `/workspace/<id>/w/<wfid>` 更稳。
-- Monaco 编辑器用 `act <ref> click` 再 `act <ref> type` 可以输入；`settext` 不触发它的 model 更新。
+- Function 代码编辑器是 `react-simple-code-editor`（一个 `textarea.npm__react-simple-code-editor__textarea`），不是 Monaco：用原生 `HTMLTextAreaElement.prototype.value` setter 赋值再派发 `input` 事件即可，`execCommand('insertText')` 和 `.cm-content` 选择器都不适用。
 - Toolbar 面板搜索框的 ref 每开一次都变，用 `acdev inspect --find "Search toolbar"` 现查。
+
+---
+
+## 八、最新构建产物上的完整复验（含第二层重启根因）
+
+**目的**：确认修复后的包在"评审视角"下四条特征全部成立，且长时间运行不自己重启。
+
+**做法**：全新数据目录（12:19 注册了 `reviewer@star-hunter.test`，workspace `969976b8…`，工作流 `15fb1daa…`），用已 install 的包启动；然后按真实用户路径操作，全部通过页面自己的 DOM 事件与 UI 完成（Toolbar 面板 → 搜索 `agent` → 加 Agent；搜索 `function` → 加 Function；两块自动连线到 Start）。
+
+**结果**（截图在 `screenshots/08–11`）：
+
+| 检查 | 结果 |
+|---|---|
+| 加块并自动连线 | Start → Agent → Function，`Connections` 面板一致 |
+| 第一遍 Run | `Start 20ms / Agent 77ms / Function 2.07s`，Output `result{total, note}`、`stdout ""`、`files []` |
+| 第二遍 Run | `Start 2ms / Agent 37ms / Function 53ms`，Output 同形 |
+| 双客户端协同 | 第二个 Socket.IO 客户端 `join-success`、`presenceUsers: 2`，第一个窗口不刷新即出现 `Peer Edit` 块与协作者头像 |
+| 重启后留存 | 三块 + 连线 + 两遍日志 + Agent 消息 + Function 代码全部在 |
+
+**第二层重启根因（这一轮才定位到）**：`next-cache` 修好之后，包目录在 40 秒窗口内的快照 **完全没有变化**，但日志里 `run loop woke 4 time(s) on 4 event notice(s)` 每 5 秒都在出现，并且周期性 `acdev: rebuilt (8213 ms), reloading`。矛盾的唯一解释是 watch 的不是包目录而是 `acdev dev` 自己的工作目录——而我们把它的 stdout 重定向到了 `/tmp/acinstall.log`、cwd 也设在 `/tmp`，日志每 5 秒一行，正好是被 watch 的"源码变化"。
+
+**修法**：把那一次运行改成 `cwd=/root` + 日志仍在 `/tmp/acinstall.log`，`stopped` 立即归零（90 秒 0 次、再观察 4 分钟仍 0 次、`rebuilt` 0 次）。这说明：
+
+- 产品侧该修的是"运行时不写程序目录"（`next-cache.ts` 已修）；
+- 验证侧该注意的是"别把 dev 的输出写进它自己的 cwd"（已写进 README `Known limits`）。
+
+**顺带确认**：`acdev dev` 重启后 `<backend>/.next/cache` 依然是符号链接（由 boot 代码自动建立，不需要任何手工步骤）。

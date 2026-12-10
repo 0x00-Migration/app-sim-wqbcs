@@ -113,6 +113,11 @@ Stated plainly, because a packaging note that oversells is worse than none:
   cache at `$ACDE_APP_DATA/next-cache` removes both effects and keeps the cache
   across a reinstall. `lib/dopame/next-cache.ts` does it idempotently and gives up
   quietly if the package is read-only.
+- One restart source you can create yourself: `acdev dev` watches its working
+  directory, so if you redirect its output to a log file *inside* that directory
+  (the obvious thing to do when running it under systemd or nohup), every log
+  line looks like a source change and the backend is rebuilt on a loop. Redirect
+  the log elsewhere, or run `acdev dev` from a directory you do not write to.
 - Upstream's `apps/realtime` has been flattened into `realtime/` and bundled to a
   single file; `packages/*` remained a workspace, so `bun install` still has to
   run before building from source (see below).

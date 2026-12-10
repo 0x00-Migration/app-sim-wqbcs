@@ -1,7 +1,7 @@
 import path from 'path'
 import react from '@vitejs/plugin-react'
 import { defineConfig, mergeConfig } from 'vitest/config'
-import sharedConfig, { integrationTestConfig } from '../../vitest.shared'
+import sharedConfig, { integrationTestConfig } from './vitest.shared'
 
 const nextEnv = require('@next/env')
 const { loadEnvConfig } = nextEnv.default || nextEnv
@@ -62,11 +62,11 @@ export default defineConfig(async ({ mode }) => {
         alias: [
           {
             find: '@sim/db',
-            replacement: path.resolve(__dirname, '../../packages/db'),
+            replacement: path.resolve(__dirname, 'packages/db'),
           },
           {
             find: '@sim/logger',
-            replacement: path.resolve(__dirname, '../../packages/logger/src'),
+            replacement: path.resolve(__dirname, 'packages/logger/src'),
           },
           {
             find: '@/stores/execution/store',
