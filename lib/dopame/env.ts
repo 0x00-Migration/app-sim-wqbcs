@@ -104,6 +104,14 @@ export function applyEnvironment(
   if (socketServerUrl) {
     process.env.SOCKET_SERVER_URL = socketServerUrl
     setIfAbsent('NEXT_PUBLIC_SOCKET_URL', origin)
+    // The relay's CORS allowlist is built from its own `ALLOWED_ORIGINS`; the
+    // bundled relay is only ever reached through this app's proxy, and the
+    // platform's host presents loopback origins, so the canonical origin is
+    // listed first and the loopback spellings follow (see `socket-proxy.ts`).
+    setIfAbsent(
+      'ALLOWED_ORIGINS',
+      [origin, 'http://localhost', 'http://localhost:3000', 'http://127.0.0.1:3000'].join(',')
+    )
   }
 
   if (isDopame()) {

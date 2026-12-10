@@ -33,6 +33,14 @@ async function run(): Promise<void> {
   }
 
   const moduleDir = dirname(fileURLToPath(import.meta.url))
+
+  // First, before anything writes: point Next's data cache at the data
+  // directory. The installed package is program files — read-only input that
+  // `acdev dev` watches for rebuilds — so a cache write there restarts the
+  // backend under the user. See `next-cache.ts`.
+  const { relocateNextCache } = await import('./next-cache')
+  relocateNextCache()
+
   const { ensureVendorBundles } = await import('./vendor')
   const { startServices, stopServices } = await import('./services')
 
@@ -52,6 +60,14 @@ async function run(): Promise<void> {
   // reachable from there. See `worker.ts`.
   const { ensureExecutionWorker } = await import('./worker')
   ensureExecutionWorker(moduleDir)
+
+  // The worker `require`s the `isolated-vm` addon from a plain `node` process,
+  // which cannot see the packaged module graph. The addon ships under `vendor/`
+  // and is unpacked into the data directory; `buildWorkerEnv()` forwards this
+  // path as the worker's `NODE_PATH`. See `isolated-vm.ts`.
+  const { isolatedVmNodePath } = await import('./isolated-vm')
+  const isolatedVmModules = isolatedVmNodePath()
+  if (isolatedVmModules) process.env.DOPAME_IVM_NODE_PATH = isolatedVmModules
 
   // Secrets and the fixed origin have to exist before any child process starts:
   // the collaboration relay validates `BETTER_AUTH_SECRET`, `INTERNAL_API_SECRET`

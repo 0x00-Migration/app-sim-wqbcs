@@ -283,7 +283,7 @@ function handleInvitationRedirects(
       new URL(`/login?callbackUrl=${callbackParam}&invite_flow=true`, request.url)
     )
   }
-  const response = NextResponse.next()
+  const response = nextWithClientIp(request)
   response.headers.set('Content-Security-Policy', generateRuntimeCSP())
   response.headers.set('X-Content-Type-Options', 'nosniff')
   response.headers.set('X-Frame-Options', 'SAMEORIGIN')
@@ -339,6 +339,26 @@ function handleSecurityFiltering(request: NextRequest): NextResponse | null {
   return null
 }
 
+/**
+ * Dopame's host terminates the browser connection itself and hands the request
+ * to this process without `X-Forwarded-For`. The page and the server are the
+ * same machine, so the only client there can be is loopback — but the IP
+ * resolver walks a forwarded chain and returns `null` when there is none.
+ * Everything keyed on a client address then degrades: the socket-token route
+ * denies (its policy is fail-closed), Better Auth collapses every caller into
+ * one shared per-path bucket, and ordinary page reloads turn into 429s. Filling
+ * the header in here is honest rather than a bypass: this process is only
+ * reachable through that host, which does not expose a port.
+ */
+const LOOPBACK_CLIENT_IP = '127.0.0.1'
+
+function nextWithClientIp(request: NextRequest): NextResponse {
+  if (request.headers.has('x-forwarded-for')) return NextResponse.next()
+  const headers = new Headers(request.headers)
+  headers.set('x-forwarded-for', LOOPBACK_CLIENT_IP)
+  return NextResponse.next({ request: { headers } })
+}
+
 export function proxy(request: NextRequest) {
   const url = request.nextUrl
 
@@ -359,7 +379,7 @@ export function proxy(request: NextRequest) {
     if (request.method === 'OPTIONS') {
       return buildPreflightResponse(policy)
     }
-    const response = NextResponse.next()
+    const response = nextWithClientIp(request)
     applyCorsHeaders(response, policy)
     return response
   }
@@ -378,7 +398,7 @@ export function proxy(request: NextRequest) {
 
   /** The root route handler sets its own headers for the website's HTML or its fallback. */
   if (url.pathname === '/') {
-    return applyIndexingPolicy(request, handleSecurityFiltering(request) ?? NextResponse.next())
+    return applyIndexingPolicy(request, handleSecurityFiltering(request) ?? nextWithClientIp(request))
   }
 
   if (url.pathname === '/login' || url.pathname === '/signup') {
@@ -395,7 +415,7 @@ export function proxy(request: NextRequest) {
         NextResponse.redirect(new URL(APP_ENTRY_PATH, request.url))
       )
     }
-    const response = NextResponse.next()
+    const response = nextWithClientIp(request)
     response.headers.set('Content-Security-Policy', generateRuntimeCSP())
     response.headers.set('X-Content-Type-Options', 'nosniff')
     response.headers.set('X-Frame-Options', 'SAMEORIGIN')
@@ -404,11 +424,11 @@ export function proxy(request: NextRequest) {
 
   // Chat pages are publicly accessible embeds — CSP is set in next.config.ts headers
   if (url.pathname.startsWith('/chat/')) {
-    return applyIndexingPolicy(request, NextResponse.next())
+    return applyIndexingPolicy(request, nextWithClientIp(request))
   }
 
   if (url.pathname === '/extension' || url.pathname.startsWith('/extension/')) {
-    const response = NextResponse.next()
+    const response = nextWithClientIp(request)
     response.headers.set(
       'Content-Security-Policy',
       generateRuntimeCSP(getBrowserExtensionOrigins())
@@ -424,7 +444,7 @@ export function proxy(request: NextRequest) {
     if (!hasActiveSession) {
       return applyIndexingPolicy(request, NextResponse.redirect(new URL('/login', request.url)))
     }
-    const response = NextResponse.next()
+    const response = nextWithClientIp(request)
     response.headers.set('Content-Security-Policy', generateRuntimeCSP())
     response.headers.set('X-Content-Type-Options', 'nosniff')
     response.headers.set('X-Frame-Options', 'SAMEORIGIN')
@@ -437,7 +457,7 @@ export function proxy(request: NextRequest) {
   const securityBlock = handleSecurityFiltering(request)
   if (securityBlock) return applyIndexingPolicy(request, securityBlock)
 
-  const response = NextResponse.next()
+  const response = nextWithClientIp(request)
   response.headers.set('Content-Security-Policy', generateRuntimeCSP())
   response.headers.set('X-Content-Type-Options', 'nosniff')
   response.headers.set('X-Frame-Options', 'SAMEORIGIN')

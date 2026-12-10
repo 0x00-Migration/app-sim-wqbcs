@@ -72,6 +72,15 @@ const SOCKET_TRANSPORTS = process.env.NEXT_PUBLIC_REALTIME_TRANSPORTS
   ? (process.env.NEXT_PUBLIC_REALTIME_TRANSPORTS.split(',') as Array<'websocket' | 'polling'>)
   : (['websocket', 'polling'] as Array<'websocket' | 'polling'>)
 
+/**
+ * Path the Socket.IO client requests on. Upstream uses Socket.IO's default
+ * `/socket.io`, but Dopame's host answers that prefix itself with an empty 403
+ * long before Next sees it, so the relay is mounted under `/api/realtime`
+ * instead (see `app/api/realtime/[[...path]]/route.ts`). Empty means "keep the
+ * default", which is what a stock deployment wants.
+ */
+const SOCKET_PATH = process.env.NEXT_PUBLIC_REALTIME_PATH?.trim() || ''
+
 const TAB_SESSION_ID_KEY = 'sim_tab_session_id'
 
 /**
@@ -480,6 +489,11 @@ export function SocketProvider({ children, user }: SocketProviderProps) {
         let authAttemptGeneration = 0
 
         const socketInstance = io(socketUrl, {
+          /* Dopame serves the relay through `/api/realtime`; see
+           * `app/api/realtime/[[...path]]/route.ts` for the reason. When the
+           * variable is unset the client keeps Socket.IO's default `/socket.io`
+           * path, which is what the upstream app expects. */
+          ...(SOCKET_PATH ? { path: SOCKET_PATH } : {}),
           transports: SOCKET_TRANSPORTS,
           withCredentials: true,
           reconnectionAttempts: Number.POSITIVE_INFINITY,

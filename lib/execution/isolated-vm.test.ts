@@ -387,6 +387,7 @@ describe('isolated-vm scheduler', () => {
     const ALLOWED_WORKER_ENV_KEYS = new Set([
       'PATH',
       'NODE_ENV',
+      'NODE_PATH',
       'IVM_MAX_STDOUT_CHARS',
       'IVM_MAX_FETCH_OPTIONS_JSON_CHARS',
       'TZ',

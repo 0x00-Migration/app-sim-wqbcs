@@ -10,9 +10,10 @@ Everything the app needs runs out of the box, offline, on `linux-x64`:
 | Piece | Version | Where it comes from |
 | --- | --- | --- |
 | Backend | Next.js 16 standalone | built by `acdev build` |
-| Node.js (sandbox + relay host) | 22.14.0 | `vendor/node22.tar.xz` |
+| Node.js (sandbox + relay host) | 22.14.0 | `vendor/node22.tar.gz` |
 | PostgreSQL + pgvector | 16.4 + 0.8.7 | `vendor/postgres16-pgvector.tar.gz` |
 | Redis | 7.4.2 | `vendor/redis/redis-server` |
+| `isolated-vm` addon | 6.2.0 (prebuilt, ABI 127) | `vendor/isolated-vm/` |
 
 No system PostgreSQL, no system Node, no Docker, no network access at runtime.
 
@@ -21,10 +22,12 @@ No system PostgreSQL, no system Node, no Docker, no network access at runtime.
 1. Install the package through Dopame OS. The first launch unpacks the vendored
    binaries into the app data directory and creates the database — this takes a
    few seconds longer than later launches.
-2. The window opens at `http://acde.local/`. Register an account with any email
-   address and password; there is no mail server in the box, so confirmation is
-   not required.
-3. The workspace is empty at first. A workflow is created from the canvas.
+2. The window opens at `http://acde.local/` on the sign-in screen. Register with
+   any email address and password; there is no mail server in the box, so no
+   confirmation mail is sent or required.
+3. Registration lands directly in a workspace at `/workspace/<uuid>` that already
+   contains one workflow named `default-agent`, openable from the left sidebar
+   under *Workflows*.
 
 All state — accounts, workflows, run history, uploaded files, generated secrets —
 lives under `ACDE_APP_DATA`. Reinstalling the app does not touch it; deleting the
@@ -32,26 +35,35 @@ directory resets the app.
 
 ## What to check
 
-**Register and sign in.** First window load → sign-up form → account created →
-signed in. Signing out and back in works across restarts, because the session
-signing secret is persisted in `ACDE_APP_DATA/secrets.json` rather than generated
-per boot.
+**Register and sign in.** First window load → sign-up form → account created and
+signed in, no email round trip. Signing out and back in works across restarts,
+because the session signing secret is persisted in `ACDE_APP_DATA/secrets.json`
+rather than generated per boot.
 
-**Connect a trigger, an agent and a function.** Drag the *Start* (trigger) block,
-an *Agent* block and a *Function* block onto the canvas and connect them left to
-right. The agent block's model selector lists the bundled offline endpoint
-(provider `vLLM`, model `vllm/generic`); see [Models](#models) below.
+**Connect a trigger, an agent and a function.** Inside a workflow, open the
+**Toolbar** panel at the top right of the canvas and add *Agent* and *Function*
+blocks — the canvas wires them to the *Start* trigger automatically (`Start ›` in
+the block's Connections list). Double-clicking empty canvas does not open the
+block menu; the toolbar is the way in.
 
-**Run it and watch each step.** Press *Run*. Each block reports its own status
-and output: the trigger resolves, the agent answers, the function executes in the
-sandboxed runtime. Per-block logs are available from the block itself and from the
-run panel.
+The agent block's model selector defaults to the bundled offline endpoint
+(`vllm/generic`); blocks that use a `vllm/`, `ollama/` or `litellm/` model do not
+ask for an API key. See [Models](#models) below.
 
-**Edit the same canvas in two windows.** Open the same workflow in two windows.
-Both show the same blocks and cursors; moving a node in one window moves it in the
-other. This goes through the bundled Socket.IO relay (see
-`lib/dopame/services.ts` and `app/socket.io/`), reached through the app's own
-origin so no extra port is exposed.
+**Run it and watch each step.** Press *Run*. The Logs panel lists one row per
+block with its duration (`Start 11ms`, `Agent 78ms`, `Function …`) and the Output
+panel shows that block's result — for a Function block, `result`, `stdout` and
+`files`. Selecting a row shows the values that block produced. Code runs in a
+separate Node process under `isolated-vm`, so a runaway script is killed by the
+worker's limits rather than the server.
+
+**Edit the same canvas in two windows.** Open the same workflow URL in a second
+window. Both windows show the same blocks, cursor and selection; an operation
+sent from one (adding a block, moving it, editing a subblock) is broadcast to the
+other and persisted. The relay is the bundled Socket.IO server
+(`realtime/dist/index.js`), reached through this app's own origin at
+`/api/realtime` (`app/api/realtime/[[...path]]/route.ts` +
+`lib/dopame/socket-proxy.ts`), so no extra port is exposed.
 
 ## Models
 
@@ -79,12 +91,28 @@ order of precedence:
 Stated plainly, because a packaging note that oversells is worse than none:
 
 - The offline endpoint is a stub, not a model. Real answers require option 1 or 2.
-- The collaboration relay is reached over the app's own origin. Socket.IO prefers
-  a WebSocket upgrade and falls back to HTTP long-polling; if the platform's proxy
-  does not upgrade, collaboration still works, with slightly higher latency.
+- **Collaboration is HTTP long-polling only.** The platform's proxy terminates
+  requests for the app and does not support `Upgrade`, so Socket.IO's WebSocket
+  transport cannot be used; `NEXT_PUBLIC_REALTIME_TRANSPORTS=polling` is baked
+  into the build. Edits sync in well under a second over polling, but this is a
+  transport downgrade, not a choice.
+- The relay is mounted at `/api/realtime` rather than `/socket.io` because the
+  host forwards `/api/*` and its own known page routes only — every other prefix
+  is answered by the host itself with an empty 403 that the app never sees.
+- Request IPs: the host forwards no `X-Forwarded-For`, so `proxy.ts` supplies
+  `127.0.0.1` for the loopback-only hop. Without it, Better Auth's per-IP rate
+  limiters fail closed and refuse the socket token.
 - Web search, mail, OAuth connectors and other blocks that call third-party APIs
   need outbound network and their own credentials.
 - Only `linux-x64` native payloads are shipped (`vendor/`), matching the platform.
+- `<backend>/.next/cache` is a symlink into the data directory, created on boot.
+  Next writes its data cache there while it serves; in the installed package that
+  is program files, which Dopame treats as read-only input and which `acdev dev`
+  watches for rebuilds — a cache write looked like a source change and restarted
+  the backend every ~90 seconds, reloading the page under the user. Pointing the
+  cache at `$ACDE_APP_DATA/next-cache` removes both effects and keeps the cache
+  across a reinstall. `lib/dopame/next-cache.ts` does it idempotently and gives up
+  quietly if the package is read-only.
 - Upstream's `apps/realtime` has been flattened into `realtime/` and bundled to a
   single file; `packages/*` remained a workspace, so `bun install` still has to
   run before building from source (see below).
@@ -93,10 +121,8 @@ Stated plainly, because a packaging note that oversells is worse than none:
 
 ```bash
 bun install                      # trustedDependencies is empty on purpose: no postinstall builds
-bun run build:cli-runtime        # packages/sim-cli/dist/runtime.js
-bun run build:xlsx-worker        # dist/xlsx-worker.mjs
-bun run build:realtime           # realtime/dist/index.js
-node ./node_modules/next/dist/bin/next build
+bun run vendor:isolated-vm       # refreshes vendor/isolated-vm from node_modules (committed; only after a version bump)
+bun run build                    # cli runtime + xlsx worker + realtime + next build
 ```
 
 `acdev build` runs this sequence and packages `.next/standalone` as the backend,
@@ -118,13 +144,17 @@ lib/dopame/
   paths.ts                 where the app is allowed to write
   env.ts                   fixed origin, persisted secrets, model wiring
   vendor.ts                unpacks vendor/ payloads once per version
+  isolated-vm.ts           unpacks the sandbox addon, publishes NODE_PATH for the worker
+  next-cache.ts            points Next's data cache at the data directory
+  worker.ts                places the sandbox worker where the executor looks for it
   services.ts              supervises PostgreSQL, Redis, the Socket.IO relay
   migrate.ts               applies packages/db/migrations before serving
   mock-llm.ts              offline OpenAI-compatible endpoint
-  socket-proxy.ts          same-origin /socket.io → relay
-app/socket.io/             route handlers that forward to the relay
+  socket-proxy.ts          same-origin /api/realtime → relay
+app/api/realtime/          route handler that forwards to the relay
 realtime/                  upstream apps/realtime, bundled to dist/index.js
-vendor/                    prebuilt linux-x64 payloads
+scripts/vendor-isolated-vm.mjs  regenerates vendor/isolated-vm from node_modules
+vendor/                    prebuilt linux-x64 payloads + the isolated-vm addon
 ```
 
 ## License

@@ -1134,7 +1134,8 @@ function resetWorkerIdleTimeout(workerId: number) {
  * keys, provider API keys — see `.claude/rules/sim-sandbox.md`): a V8 isolate
  * escape would read every inherited secret from the worker's environment.
  * Only an explicit allowlist is forwarded — `PATH` so `spawn('node', ...)` can
- * resolve the binary, `NODE_ENV`, the two `IVM_*` limits the worker reads,
+ * resolve the binary, `NODE_PATH` (packaged builds only, see `buildWorkerEnv`),
+ * `NODE_ENV`, the two `IVM_*` limits the worker reads,
  * timezone/locale vars so `Date`/`Intl` behavior inside isolates matches the
  * host, and the Windows system vars Node needs to boot (undefined elsewhere
  * and stripped).
@@ -1145,6 +1146,15 @@ function buildWorkerEnv(): NodeJS.ProcessEnv {
   const allowed: Record<string, string | undefined> = {
     PATH: process.env.PATH,
     ...appWorkerEnv(),
+    /**
+     * Where the worker finds the `isolated-vm` addon. A packaged build (Dopame /
+     * `acdev`) runs the worker from `.next/standalone`, whose file tracer never
+     * sees a module that no import references, so `node_modules` there has no
+     * addon; the bootstrap unpacks the vendored copy into the app data directory
+     * and publishes it here. Unset outside a packaged build, where the worker
+     * resolves the addon from the project's own `node_modules` as usual.
+     */
+    NODE_PATH: process.env.DOPAME_IVM_NODE_PATH,
     SYSTEMROOT: process.env.SYSTEMROOT,
     WINDIR: process.env.WINDIR,
     COMSPEC: process.env.COMSPEC,
