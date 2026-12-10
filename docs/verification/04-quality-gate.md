@@ -49,5 +49,6 @@ Test Files  1 passed (1) / Tests  4 passed (4)
 
 ## 还没做的
 
+- **`acdev test` 的 e2e 试过了，对这个项目不实用**。`acdev test` 每个测试都在自己的目录里重新 build 一遍项目（`~/.cache/acdev/dev/<hash>/test`），而这个项目的 production build 要 27 分钟，测试默认 60 秒、拉到 420 秒也还在 `Creating an optimized production build` 里，必然超时。写过一版 `e2e/first-run.e2e.ts`（断言首屏出现邮箱/密码输入），跑出来是 `1 failed`，随即删除，没有留在树里。能跑的等价物是 `docs/verification/05-reproduce.md` 加 `scripts/verification/*.js`：它们作用在已构建的包上，每一步都有截图和数字。
 - `lib/dopame/` 里其余模块（`vendor.ts` 的解包、`isolated-vm.ts` 的版本戳、`services.ts` 的健康检查）还没有单元测试。`next-cache.ts` 先做了，因为它的分支最容易被"顺手简化"改坏。
 - 依赖方向只查了 `lib/dopame/`。`app/api/realtime/`、`proxy.ts` 也是迁移新增的，同样值得纳入扫描，规则是"只能依赖 `lib/dopame/`，不能反向"。
