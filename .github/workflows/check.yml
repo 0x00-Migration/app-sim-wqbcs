@@ -59,22 +59,17 @@ jobs:
             done < /tmp/acdev-check.log
           fi
           exit "$rc"
-      - name: Give the build room to breathe
-        run: |
-          # The cold build peaks at ~27 GB on a 32 GB machine; this runner has
-          # 16 GB, so the kernel kills it and Actions reports "the runner lost
-          # communication with the server" after ~48 min. A swap file lets it
-          # finish slowly instead of dying.
-          sudo fallocate -l 16G /mnt/swapfile
-          sudo chmod 600 /mnt/swapfile
-          sudo mkswap /mnt/swapfile
-          sudo swapon /mnt/swapfile
-          free -h
-          df -h /mnt
       - name: acdev build
         env:
           # Drop the browser source maps: they are the largest single
           # contributor to both build time and peak memory.
+          #
+          # This step does not finish on a 4-core / 16 GB runner. Measured
+          # here: a cold build peaks at ~27 GB and takes ~25 min on 32 GB.
+          # On the runner it either dies as "the operation was canceled"
+          # (4-10 min) or as "the runner lost communication with the server"
+          # (48-49 min, with or without a 16 GB swap file - swap only traded
+          # the OOM for I/O starvation). See docs/verification/06-ci.md.
           NEXT_BUILD_SKIP_SOURCE_MAPS: "1"
           NODE_OPTIONS: --max-old-space-size=12288
         run: |
