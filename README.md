@@ -33,6 +33,24 @@ All state — accounts, workflows, run history, uploaded files, generated secret
 lives under `ACDE_APP_DATA`. Reinstalling the app does not touch it; deleting the
 directory resets the app.
 
+## Running it as a reviewer
+
+The four checks below are meant to be reproduced by hand in the app window. Three
+notes for anyone starting the package themselves:
+
+- The first launch takes about a minute: it unpacks the vendored PostgreSQL,
+  Node.js and Redis, then runs 528 migrations (491 schema, 37 data). Later
+  launches take a few seconds. The window shows the sign-in page when it is ready.
+- If you start it with `acdev dev`, **keep its output out of the directory it
+  watches**. A log file written inside that directory changes every few seconds,
+  `acdev dev` reads that as a source change, and the backend is rebuilt and
+  restarted under the page on a loop. Redirect stdout somewhere else, or run
+  `acdev dev` from a directory you do not write to.
+- `docs/verification/05-reproduce.md` is the step-by-step list: what to click, what
+  to expect, and how each check maps to a screenshot. `01-fine-checklist.md` is
+  the same four checks written against the review criteria, and `03-qa-record.md`
+  is the session log with the numbers quoted above.
+
 ## What to check
 
 **Register and sign in.** First window load → sign-up form → account created and
