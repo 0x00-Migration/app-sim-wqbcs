@@ -57,6 +57,11 @@ notes for anyone starting the package themselves:
 
 ## What to check
 
+Three blocks, one run, the outputs of each step — a clean install, no system
+dependencies, no network:
+
+![A clean install running Start → Agent → Function](docs/verification/screenshots/09-fresh-install-run-twice.png)
+
 **Register and sign in.** First window load → sign-up form → account created and
 signed in, no email round trip. Signing out and back in works across restarts,
 because the session signing secret is persisted in `ACDE_APP_DATA/secrets.json`
@@ -86,6 +91,8 @@ other and persisted. The relay is the bundled Socket.IO server
 (`realtime/dist/index.js`), reached through this app's own origin at
 `/api/realtime` (`app/api/realtime/[[...path]]/route.ts` +
 `lib/dopame/socket-proxy.ts`), so no extra port is exposed.
+
+![A second client's block appearing without a reload](docs/verification/screenshots/10-fresh-install-peer-edit.png)
 
 ## Models
 
