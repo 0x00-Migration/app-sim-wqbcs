@@ -27,9 +27,9 @@ env:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    # A cold build of this app takes ~25 min on 4 cores (measured on a comparable
-    # machine), so the template's 15 min cut the build off mid-compile.
-    timeout-minutes: 60
+    # A cold build of this app takes ~25 min on 4 cores with 32 GB of RAM, and
+    # longer once it starts pushing through swap.
+    timeout-minutes: 90
     steps:
       # actions/checkout never bootstraps on this runner: it fails in ~11 s,
       # before `git fetch` runs, with every later step skipped (17 runs, both
@@ -59,13 +59,24 @@ jobs:
             done < /tmp/acdev-check.log
           fi
           exit "$rc"
+      - name: Give the build room to breathe
+        run: |
+          # The cold build peaks at ~27 GB on a 32 GB machine; this runner has
+          # 16 GB, so the kernel kills it and Actions reports "the runner lost
+          # communication with the server" after ~48 min. A swap file lets it
+          # finish slowly instead of dying.
+          sudo fallocate -l 16G /mnt/swapfile
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile
+          sudo swapon /mnt/swapfile
+          free -h
+          df -h /mnt
       - name: acdev build
         env:
-          # Drop the browser source maps and cap the V8 heap: the build peaks at
-          # ~27 GB with both on, which is more than this runner has, and the
-          # OOM kill surfaces as "The operation was canceled."
+          # Drop the browser source maps: they are the largest single
+          # contributor to both build time and peak memory.
           NEXT_BUILD_SKIP_SOURCE_MAPS: "1"
-          NODE_OPTIONS: --max-old-space-size=8192
+          NODE_OPTIONS: --max-old-space-size=12288
         run: |
           set +e
           acdev build 2>&1 | tee /tmp/acdev-build.log
